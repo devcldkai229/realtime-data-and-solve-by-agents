@@ -388,16 +388,26 @@ def write_pack(result: dict[str, Any], out_dir: str) -> None:
         f.write("\n".join(lines) + "\n")
 
 
-def collect_mqtt(host: str, port: int, topic: str, seconds: float) -> list[dict[str, Any]]:
-    import paho.mqtt.client as mqtt
+def collect_mqtt(
+    host: str,
+    port: int,
+    topic: str,
+    seconds: float,
+    *,
+    transport_override: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    import sys
+
+    sys.path.insert(0, "src")
+    from ingestion.mqtt_transport import build_client
 
     rows: list[dict[str, Any]] = []
-    kwargs: dict[str, Any] = {"client_id": "seal-sniff", "clean_session": True}
-    if hasattr(mqtt, "CallbackAPIVersion"):
-        kwargs["callback_api_version"] = mqtt.CallbackAPIVersion.VERSION1
-    client = mqtt.Client(**kwargs)
+    client = build_client("seal-sniff", clean_session=True, override=transport_override)
+    connected = {"ok": False, "rc": None}
 
     def _on_connect(_c, _u, _flags, rc, properties=None):
+        connected["ok"] = rc == 0
+        connected["rc"] = rc
         if rc == 0:
             client.subscribe(topic, qos=1)
 
@@ -411,7 +421,7 @@ def collect_mqtt(host: str, port: int, topic: str, seconds: float) -> list[dict[
         rows.append(
             {
                 "payload": payload,
-                "raw": msg.payload,
+                "raw": msg.payload[:4000].decode("utf-8", errors="replace"),
                 "topic": msg.topic,
                 "ingestion_ts": ingestion_ts,
             }
@@ -424,21 +434,84 @@ def collect_mqtt(host: str, port: int, topic: str, seconds: float) -> list[dict[
     time.sleep(seconds)
     client.loop_stop()
     client.disconnect()
+    if not connected["ok"] and not rows:
+        raise RuntimeError(f"MQTT subscribe failed CONNACK rc={connected['rc']}")
     return rows
 
 
 def main() -> None:
+    import sys
+
+    sys.path.insert(0, "src")
+    from ingestion.mqtt_transport import load_dotenv, persist_transport_env, probe_all
+
+    load_dotenv()
     p = argparse.ArgumentParser()
-    p.add_argument("--host", default="localhost")
-    p.add_argument("--port", type=int, default=1883)
-    p.add_argument("--topic", default="#")
-    p.add_argument("--seconds", type=float, default=60)
+    p.add_argument("--host", default=os.environ.get("BTC_MQTT_HOST", "localhost"))
+    p.add_argument("--port", type=int, default=int(os.environ.get("BTC_MQTT_PORT", "1883")))
+    p.add_argument("--topic", default=os.environ.get("BTC_TOPIC_FILTER", "telemetry/#"))
+    p.add_argument("--seconds", type=float, default=45)
     p.add_argument("--out", default="domain_pack")
+    p.add_argument("--probe-only", action="store_true")
+    p.add_argument(
+        "--rewrite-mapping",
+        action="store_true",
+        help="overwrite mapping.yaml from sniff guesses (default: report only)",
+    )
     args = p.parse_args()
-    rows = collect_mqtt(args.host, args.port, args.topic, args.seconds)
+
+    print(f"probe {args.host}:{args.port} topic={args.topic}")
+    probed = probe_all(args.host, args.port, timeout_s=8.0)
+    for line in probed["logs"]:
+        print(line)
+    winner = probed["winner"]
+    if not winner:
+        raise SystemExit("all MQTT transports failed")
+    override = {
+        "tls": winner["tls"],
+        "transport": winner["transport"],
+        "ws_path": winner["ws_path"],
+    }
+    persist_transport_env(winner)
+    print("winner", winner["name"], override)
+    if args.probe_only:
+        return
+    try:
+        rows = collect_mqtt(args.host, args.port, args.topic, args.seconds, transport_override=override)
+    except RuntimeError:
+        if args.topic != "#":
+            print("no messages on", args.topic, "retry #")
+            rows = collect_mqtt(args.host, args.port, "#", args.seconds, transport_override=override)
+        else:
+            raise
+    if not rows and args.topic != "#":
+        print("0 messages on", args.topic, "retry #")
+        rows = collect_mqtt(args.host, args.port, "#", args.seconds, transport_override=override)
     result = analyze_messages(rows)
-    write_pack(result, args.out)
-    print(f"wrote pack to {args.out} n={result['n']} entity={result['entity_path']} time={result['time_path']} delta={result['delta_p99']}")
+    if args.rewrite_mapping:
+        write_pack(result, args.out)
+    else:
+        os.makedirs(args.out, exist_ok=True)
+        # report only — keep factory mapping.yaml unless --rewrite-mapping
+        tmp_report = os.path.join("tmp", "sniff_pack")
+        write_pack(result, tmp_report)
+        report_src = os.path.join(tmp_report, "sniff_report.md")
+        report_dst = os.path.join(args.out, "sniff_report.md")
+        if os.path.isfile(report_src):
+            with open(report_src, encoding="utf-8") as f:
+                body = f.read()
+            with open(report_dst, "w", encoding="utf-8") as f:
+                f.write(body)
+    os.makedirs("tmp", exist_ok=True)
+    samples = []
+    for r in rows[:20]:
+        samples.append({"topic": r.get("topic"), "payload": r.get("payload"), "raw": r.get("raw")})
+    with open("tmp/sniff_samples.json", "w", encoding="utf-8") as f:
+        json.dump({"n": len(rows), "winner": winner, "samples": samples}, f, ensure_ascii=False, indent=2, default=str)
+    print(
+        f"wrote report n={result['n']} entity={result['entity_path']} "
+        f"time={result['time_path']} delta={result['delta_p99']} samples=tmp/sniff_samples.json"
+    )
 
 
 if __name__ == "__main__":

@@ -33,13 +33,18 @@ class MqttAdapter:
         producer: Any | None = None,
         workers: int = DEFAULT_WORKERS,
         queue_max: int = QUEUE_MAX,
+        handler: Any | None = None,
     ) -> None:
+        from ingestion.mqtt_transport import load_dotenv
+
+        load_dotenv()
         self.host = host or os.environ.get("BTC_MQTT_HOST", "localhost")
         self.port = int(port or os.environ.get("BTC_MQTT_PORT", "1883"))
         self.topic_filter = topic_filter or os.environ.get("BTC_TOPIC_FILTER", "telemetry/#")
         pod = os.environ.get("POD_NAME", "local")
         self.client_id = client_id or f"seal-ingest-{pod}"
         self._producer = producer
+        self._handler = handler
         self._q: queue.Queue[RawEnvelope] = queue.Queue(maxsize=queue_max)
         self.ingest_queue_full_drop = 0
         self.enqueued = 0
@@ -77,6 +82,8 @@ class MqttAdapter:
                 env = self._q.get(timeout=0.2)
             except queue.Empty:
                 continue
+            if self._handler is not None:
+                self._handler(env)
             if self._producer is not None:
                 self._producer.produce(
                     INGRESS_TOPIC,
@@ -104,26 +111,10 @@ class MqttAdapter:
             self._producer.flush()
 
     def connect_and_loop(self) -> None:
-        import paho.mqtt.client as mqtt
+        from ingestion.mqtt_transport import build_client, load_dotenv
 
-        user = os.environ.get("BTC_USER") or None
-        password = os.environ.get("BTC_PASS") or None
-        kwargs: dict[str, Any] = {
-            "client_id": self.client_id,
-            "clean_session": False,
-        }
-        if hasattr(mqtt, "CallbackAPIVersion"):
-            kwargs["callback_api_version"] = mqtt.CallbackAPIVersion.VERSION1
-        client = mqtt.Client(**kwargs)
-        if user:
-            client.username_pw_set(user, password)
-        tls = os.environ.get("BTC_MQTT_TLS", "") in ("1", "true", "TRUE", "yes")
-        if tls:
-            import ssl
-
-            client.tls_set(cert_reqs=ssl.CERT_REQUIRED)
-            if os.environ.get("BTC_MQTT_TLS_INSECURE", "") in ("1", "true", "TRUE"):
-                client.tls_insecure_set(True)
+        load_dotenv()
+        client = build_client(self.client_id, clean_session=False)
         client.max_inflight_messages_set(1000)
         client.max_queued_messages_set(0)
         client.reconnect_delay_set(min_delay=1, max_delay=30)
@@ -131,6 +122,9 @@ class MqttAdapter:
         def _on_connect(_c, _u, _flags, rc, properties=None):
             if rc == 0:
                 client.subscribe(self._subscribe_topic(), qos=1)
+                log.info("mqtt connected %s:%s sub=%s", self.host, self.port, self._subscribe_topic())
+            else:
+                log.warning("mqtt CONNACK rc=%s", rc)
 
         def _on_message(_c, _u, msg):
             self.on_message_bytes(msg.payload, msg.topic)

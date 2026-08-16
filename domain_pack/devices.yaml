@@ -66,7 +66,7 @@ CONVEYOR_01:
       bad_direction: both
     load:
       unit: kg
-      physical_range: [0, 500]
+      physical_range: [0, 700]
       warn_threshold: 400
       critical_threshold: 480
       bad_direction: high

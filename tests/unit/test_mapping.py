@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from pathlib import Path
 
-from ingestion.mapping import MappingEngine, parse_event_time
+from ingestion.mapping import MappingEngine, expand_payloads, parse_event_time
 from mqtt_mock import payload_v1, payload_v2, payload_v3
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -142,3 +142,23 @@ def test_fixture_v3_machine_ms():
     assert rec.event_time == 1_700_000_000.0
     assert rec.site == "hcm"
     assert rec.signals["temp_c"] == 18.5
+
+
+def test_expand_btc_devices_array():
+    rows = expand_payloads(
+        {
+            "timestamp": "2026-08-16T02:17:33.095Z",
+            "devices": [
+                {"deviceCode": "MOTOR_01", "metrics": {"vibration": 3.5}},
+                {"deviceCode": "GAS_01", "metrics": {"gas": 12.0}},
+            ],
+        }
+    )
+    assert len(rows) == 2
+    assert rows[0]["device_code"] == "MOTOR_01"
+    assert rows[0]["data"]["vibration"] == 3.5
+    rec = MappingEngine.from_yaml("domain_pack/mapping.yaml").apply(
+        rows[0], ingestion_ts=1.0, source_meta={"src_topic": "hackathon/winfast/test/telemetry"}
+    )
+    assert rec.entity_id == "MOTOR_01"
+    assert rec.signals["vibration"] == 3.5

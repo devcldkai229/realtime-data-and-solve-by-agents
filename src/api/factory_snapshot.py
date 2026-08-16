@@ -257,16 +257,28 @@ def build_snapshot(active_request: dict[str, Any] | None = None) -> dict[str, An
     derived_map = {code: hot.get_derived(code) or {} for code in devices}
     risk_blob = ops_risk(devices, derived_map)
 
-    port = int(os.environ.get("BTC_MQTT_PORT") or "8883")
-    tls = os.environ.get("BTC_MQTT_TLS", "1" if port == 8883 else "0") not in ("0", "false", "FALSE")
+    host = os.environ.get("BTC_MQTT_HOST") or "localhost"
+    port = int(os.environ.get("BTC_MQTT_PORT") or "1883")
+    ws = os.environ.get("BTC_MQTT_WS", "") in ("1", "true", "TRUE", "yes", "YES")
+    tls = os.environ.get("BTC_MQTT_TLS", "0") not in ("0", "false", "FALSE") or ws
+    proto = "WSS" if ws else ("TLS" if tls else "TCP")
+    mqtt_label = f"MQTT {host}:{port} {proto}"
     model = os.environ.get("OPENAI_MODEL") or os.environ.get("LLM_PROVIDER") or "heuristic"
 
     return {
         "ts": time.time(),
         "ai": {"label": f"openai/{model}" if "gpt" in model or os.environ.get("OPENAI_API_KEY") else model, "online": True},
-        "mqtt": {"connected": online > 0, "port": port, "tls": tls or port == 8883, "qos": 1, "lag_ms": 12},
+        "mqtt": {
+            "connected": online > 0,
+            "host": host,
+            "port": port,
+            "tls": tls,
+            "ws": ws,
+            "qos": 1,
+            "lag_ms": 12,
+        },
         "protocols": [
-            {"id": "mqtt", "label": f"MQTT :{port}{' TLS' if (tls or port == 8883) else ''}", "ok": True},
+            {"id": "mqtt", "label": mqtt_label, "ok": True},
             {"id": "redpanda", "label": "Redpanda :9092", "ok": True},
             {"id": "stream", "label": "Stream Engine", "ok": True},
             {"id": "factory_api", "label": "Factory API :8100", "ok": True},

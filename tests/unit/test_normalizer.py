@@ -105,6 +105,36 @@ def test_seq_gap_is_not_blocking():
     assert is_trusted(rec)
 
 
+def test_process_btc_factory_batch():
+    payload = {
+        "timestamp": "2026-08-16T02:17:33.095Z",
+        "epoch": 1786846653,
+        "environment": "FACTORY",
+        "teamCode": "WINFAST",
+        "devices": [
+            {"deviceCode": "MOTOR_01", "status": "ok", "metrics": {"current": 26.4, "vibration": 3.5, "temperature": 55.6}},
+            {"deviceCode": "GAS_01", "status": "ok", "metrics": {"gas": 308.3}},
+        ],
+    }
+    from ingestion.normalizer import process_all
+
+    devices = DeviceRegistry.from_path("domain_pack/devices.yaml")
+    rows = process_all(
+        json.dumps(payload).encode(),
+        ingestion_ts=1786846654.0,
+        src_topic="hackathon/winfast/test/telemetry",
+        engine=_factory_engine(),
+        gate=QualityGate(bounds=devices.quality_bounds()),
+        tracker=IntervalTracker(registry=devices),
+        devices=devices,
+    )
+    by_id = {key: json.loads(value) for topic, value, key in rows if topic == "iot.raw"}
+    assert set(by_id) >= {"MOTOR_01", "GAS_01"}
+    assert by_id["MOTOR_01"]["signals"]["vibration"] == 3.5
+    assert by_id["GAS_01"]["signals"]["gas"] == 308.3
+    assert by_id["MOTOR_01"]["meta"]["src_topic"] == "hackathon/winfast/test/telemetry"
+
+
 def test_missing_device_goes_dlq():
     payload = {"ts": 1_700_000_000.0, "data": {"gas": 1.0}}
     topic, value, _ = process_message(

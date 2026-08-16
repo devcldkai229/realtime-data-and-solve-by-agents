@@ -140,6 +140,24 @@ def _transform(expr: str | None, x: Any) -> Any:
     return float(out)
 
 
+def _fallback_value(fb: Any, payload: dict, source_meta: dict, ingestion_ts: float) -> tuple[Any, bool]:
+    if fb is None:
+        return None, False
+    if isinstance(fb, list):
+        for item in fb:
+            val, used = _fallback_value(item, payload, source_meta, ingestion_ts)
+            if val is not None and val != "":
+                return val, used
+        return None, False
+    if fb == "ingestion_ts":
+        return ingestion_ts, True
+    if isinstance(fb, str) and ("src_topic" in fb or "split" in fb or fb == "topic_tail"):
+        topic = str(source_meta.get("src_topic") or source_meta.get("mqtt_topic") or "")
+        return topic.rstrip("/").split("/")[-1] if topic else None, True
+    got = _jmes(fb, payload) if isinstance(fb, str) else None
+    return got, False
+
+
 def _extract_with_fallback(node: Any, payload: dict, source_meta: dict, ingestion_ts: float) -> tuple[Any, bool]:
     """Return (value, used_fallback)."""
     if node is None:
@@ -150,16 +168,37 @@ def _extract_with_fallback(node: Any, payload: dict, source_meta: dict, ingestio
     val = _jmes(frm, payload) if frm else None
     if val is not None and val != "":
         return val, False
-    fb = node.get("fallback")
-    if fb is None:
-        return None, False
-    if fb == "ingestion_ts":
-        return ingestion_ts, True
-    if isinstance(fb, str) and ("src_topic" in fb or "split" in fb or fb == "topic_tail"):
-        topic = str(source_meta.get("src_topic") or source_meta.get("mqtt_topic") or "")
-        return topic.rstrip("/").split("/")[-1] if topic else None, True
-    got = _jmes(fb, payload)
-    return got, got is not None
+    return _fallback_value(node.get("fallback"), payload, source_meta, ingestion_ts)
+
+
+def expand_payloads(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """BTC factory envelope is one JSON with devices[]; weather is a single object."""
+    devices = payload.get("devices")
+    if isinstance(devices, list) and devices and all(isinstance(d, dict) for d in devices):
+        shared = {k: v for k, v in payload.items() if k != "devices"}
+        rows: list[dict[str, Any]] = []
+        for d in devices:
+            row = dict(shared)
+            row.update(d)
+            code = d.get("deviceCode") or d.get("device_code") or d.get("device_id")
+            if code and not row.get("device_code"):
+                row["device_code"] = code
+            metrics = d.get("metrics")
+            if isinstance(metrics, dict):
+                data = dict(row.get("data") or {})
+                data.update(metrics)
+                row["data"] = data
+            rows.append(row)
+        return rows
+    row = dict(payload)
+    telem = row.get("telemetry")
+    if isinstance(telem, dict):
+        data = dict(row.get("data") or {})
+        data.update(telem)
+        row["data"] = data
+    if row.get("device_id") and not row.get("device_code"):
+        row["device_code"] = row["device_id"]
+    return [row]
 
 
 class MappingEngine:
@@ -206,8 +245,7 @@ class MappingEngine:
 
         signals: dict[str, float] = {}
         for name, node in (self.spec.get("signals") or {}).items():
-            src = node.get("from") if isinstance(node, dict) else node
-            val = _jmes(src, payload)
+            val, _ = _extract_with_fallback(node, payload, meta, ingestion_ts)
             if isinstance(node, dict) and node.get("transform") and val is not None:
                 val = _transform(node["transform"], val)
             if val is None:

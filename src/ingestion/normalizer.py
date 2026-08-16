@@ -14,7 +14,7 @@ from common.kafka_io import BatchConsumer, SafeProducer, make_consumer
 from confluent_kafka import OFFSET_END
 from derive.engine import DeriveEngine
 from ingestion.derived import DerivedRegistry
-from ingestion.mapping import MappingLoader
+from ingestion.mapping import MappingLoader, expand_payloads
 from ingestion.quality_gate import QualityGate, sanitize_event_time
 from store.hot_store import HotStore
 
@@ -53,7 +53,64 @@ def process_message(
         body = json.dumps({"reason": f"parse:{e}", "raw": raw.decode("utf-8", "replace")}).encode()
         return DLQ, body, None
 
-    rec = engine.apply(payload, ingestion_ts=ingestion_ts, source_meta={"src_topic": src_topic})
+    results = [
+        _process_one(
+            row,
+            original=payload,
+            ingestion_ts=ingestion_ts,
+            src_topic=src_topic,
+            engine=engine,
+            gate=gate,
+            derived=derived,
+            tracker=tracker,
+            devices=devices,
+            hot_store=hot_store,
+            derive_engine=derive_engine,
+        )
+        for row in expand_payloads(payload)
+    ]
+    if not results:
+        return "", b"", None
+    if len(results) == 1:
+        return results[0]
+    for topic, value, key in results:
+        if topic == RAW:
+            return topic, value, key
+    return results[-1]
+
+
+def process_all(
+    raw: bytes,
+    **kwargs: Any,
+) -> list[tuple[str, bytes, str | None]]:
+    try:
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise ValueError("not an object")
+    except (ValueError, TypeError) as e:
+        body = json.dumps({"reason": f"parse:{e}", "raw": raw.decode("utf-8", "replace")}).encode()
+        return [(DLQ, body, None)]
+    return [
+        _process_one(row, original=payload, **kwargs)
+        for row in expand_payloads(payload)
+    ]
+
+
+def _process_one(
+    row: dict[str, Any],
+    *,
+    original: dict[str, Any],
+    ingestion_ts: float,
+    src_topic: str,
+    engine,
+    gate: QualityGate,
+    derived: DerivedRegistry | None = None,
+    tracker: IntervalTracker | None = None,
+    devices: DeviceRegistry | None = None,
+    hot_store: HotStore | None = None,
+    derive_engine: DeriveEngine | None = None,
+) -> tuple[str, bytes, str | None]:
+    rec = engine.apply(row, ingestion_ts=ingestion_ts, source_meta={"src_topic": src_topic})
     rec.event_time, et_flags = sanitize_event_time(rec.event_time, rec.ingestion_ts)
     rec.quality.flags = list(dict.fromkeys(list(rec.quality.flags) + et_flags))
     if devices is not None and rec.entity_id:
@@ -72,7 +129,7 @@ def process_message(
     if action == "drop":
         return "", b"", None
     if action == "dlq":
-        body = json.dumps({"reason": reason, "raw": payload, "entity_id": rec.entity_id}).encode()
+        body = json.dumps({"reason": reason, "raw": original, "entity_id": rec.entity_id}).encode()
         return DLQ, body, rec.entity_id or None
     if hot_store is not None and rec.entity_id:
         _persist_hot(hot_store, rec, derive_engine)
@@ -143,7 +200,7 @@ def run_forever(
             last_map = now
         for m in msgs:
             ts = time.time()
-            topic, value, key = process_message(
+            for topic, value, key in process_all(
                 m.value() or b"",
                 ingestion_ts=ts,
                 src_topic=_topic_from_msg(m),
@@ -154,10 +211,10 @@ def run_forever(
                 devices=devices,
                 hot_store=hot_store,
                 derive_engine=derive_engine,
-            )
-            if not topic:
-                continue
-            producer.produce(topic, value=value, key=(key.encode() if key else None))
+            ):
+                if not topic:
+                    continue
+                producer.produce(topic, value=value, key=(key.encode() if key else None))
 
     try:
         while True:

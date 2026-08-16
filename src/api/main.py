@@ -280,9 +280,17 @@ def mqtt_status() -> dict[str, Any]:
     devices = factory_devices()
     levels = {d["code"]: (d.get("freshness") or {}).get("level") for d in devices}
     online = sum(1 for lv in levels.values() if lv in ("FRESH", "AGING"))
+    host = os.environ.get("BTC_MQTT_HOST") or "localhost"
+    port = int(os.environ.get("BTC_MQTT_PORT") or "1883")
+    ws = os.environ.get("BTC_MQTT_WS", "") in ("1", "true", "TRUE", "yes", "YES")
+    tls = os.environ.get("BTC_MQTT_TLS", "0") not in ("0", "false", "FALSE") or ws
     return {
         "connected": online > 0,
         "online_devices": online,
+        "host": host,
+        "port": port,
+        "tls": tls,
+        "ws": ws,
         "devices": devices,
         "ts": time.time(),
     }
