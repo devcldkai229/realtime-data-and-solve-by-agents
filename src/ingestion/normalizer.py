@@ -138,8 +138,10 @@ def _process_one(
 
 def _persist_hot(hot_store: HotStore, rec: Any, derive_engine: DeriveEngine | None) -> None:
     metrics = {k: float(v) for k, v in rec.signals.items()}
-    freshness = rec.meta.get("freshness") if isinstance(rec.meta, dict) else None
-    hot_store.set_state(rec.entity_id, metrics, rec.event_time, freshness)
+    meta = rec.meta if isinstance(rec.meta, dict) else {}
+    freshness = meta.get("freshness")
+    src_topic = meta.get("src_topic") or ""
+    hot_store.set_state(rec.entity_id, metrics, rec.event_time, freshness, src_topic=src_topic)
     for name, val in metrics.items():
         hot_store.append_series(rec.entity_id, name, rec.event_time, val)
     if derive_engine is not None:

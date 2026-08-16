@@ -8,7 +8,13 @@ from typing import Any
 
 import yaml
 
-DEFAULT_PATH = os.environ.get("DEVICES_PATH", "domain_pack/devices.yaml")
+# Try common locations for devices.yaml
+_candidates = [
+    os.environ.get("DEVICES_PATH"),
+    "domain_pack/devices.yaml",
+    os.path.join(os.path.dirname(__file__), "..", "..", "domain_pack", "devices.yaml"),
+]
+DEFAULT_PATH = next((p for p in _candidates if p and os.path.isfile(p)), "domain_pack/devices.yaml")
 
 
 @dataclass(slots=True)

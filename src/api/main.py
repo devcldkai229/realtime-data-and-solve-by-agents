@@ -12,6 +12,19 @@ from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import unquote
 
+# Load .env from parent directory if exists
+_env_path = os.path.join(os.path.dirname(__file__), "..", "..", ".env")
+if os.path.isfile(_env_path):
+    with open(_env_path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, _, val = line.partition("=")
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key and key not in os.environ:
+                    os.environ[key] = val
+
 from fastapi import FastAPI, HTTPException, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response

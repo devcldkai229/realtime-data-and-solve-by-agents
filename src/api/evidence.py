@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from typing import Any
 from urllib.parse import unquote
@@ -60,8 +61,6 @@ def get_evidence(ref: str) -> dict[str, Any]:
 
 
 def _device_evidence(store: Any, parts: list[str]) -> dict[str, Any]:
-    import os
-
     code = parts[0]
     metric = parts[1] if len(parts) > 1 else "state"
     ts = float(parts[2]) if len(parts) > 2 else time.time()
@@ -79,7 +78,8 @@ def _device_evidence(store: Any, parts: list[str]) -> dict[str, Any]:
     ingest_ts = time.time()
     lag_ms = max(0, int((ingest_ts - event_time) * 1000)) if event_time else 0
     flags = st.get("quality_flags") or (st.get("freshness") or {}).get("flags") or []
-    topic = os.environ.get("BTC_MQTT_TOPIC", "hackathon/khtn/test/telemetry")
+    # Use topic from HotStore (set during ingest), fallback to env var
+    topic = st.get("src_topic") or os.environ.get("BTC_MQTT_TOPIC") or ""
     payload = {
         "device": {"id": code},
         "device_code": code,
@@ -108,35 +108,6 @@ def _device_evidence(store: Any, parts: list[str]) -> dict[str, Any]:
         "topic": topic,
         "quality_ok": not flags,
         "quality_flags": flags,
-        "payload": payload,
-    }
-    code = parts[0]
-    metric = parts[1] if len(parts) > 1 else "state"
-    ts = float(parts[2]) if len(parts) > 2 else time.time()
-    st = store.get_state(code) or {}
-    value = None
-    if metric not in ("state", "freshness", "history"):
-        value = store.get_at(code, metric, ts)
-        if value is None:
-            value = (st.get("metrics") or {}).get(metric)
-    payload = {
-        "device_code": code,
-        "device_type": DeviceRegistry.from_path().get(code).type if DeviceRegistry.from_path().get(code) else "",
-        "ts": ts,
-        "event_time": st.get("ts") or ts,
-        "data": st.get("metrics") or {},
-        "metric": metric,
-        "value": value,
-        "freshness": st.get("freshness") or {},
-    }
-    return {
-        "ref": ":".join(parts),
-        "kind": "mqtt",
-        "device_code": code,
-        "metric": metric,
-        "value": value,
-        "timestamp": ts,
-        "topic": f"factory/{code}",
         "payload": payload,
     }
 

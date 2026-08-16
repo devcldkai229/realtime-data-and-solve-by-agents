@@ -106,7 +106,10 @@ def _caption(code: str, metric: str, value: float, derived: dict[str, Any], all_
         return f"Định mức 22A · Tải {pct:.0f}%"
     if code == "MOTOR_01" and metric == "vibration":
         rms = _derived_num(derived, "vib_rms_1m") or value
-        return f"ISO 10816 {_iso_zone(rms)} · ↑18% trong 2h"
+        zone = _iso_zone(rms)
+        trend = _derived_num(derived, "vib_trend_pct")
+        trend_str = f" · ↑{trend:.0f}% trong 2h" if trend is not None else ""
+        return f"ISO 10816 {zone}{trend_str}"
     if code == "MOTOR_01" and metric == "temperature":
         return f"ΔT môi trường: {value - 40:.0f}K"
     if code == "LINE_01" and metric == "voltage":
@@ -127,31 +130,27 @@ def _caption(code: str, metric: str, value: float, derived: dict[str, Any], all_
         return f"{pct:.0f}% công suất · Lưu lượng {tph:.1f} t/h"
     if code == "PRESS_01" and metric == "pressure":
         dp = _derived_num(derived, "dP_dt_bar_per_min")
-        if dp is None:
-            dp = 0.3
-        return f"dP/dt: {dp:+.1f} bar/phút"
+        if dp is not None:
+            return f"dP/dt: {dp:+.1f} bar/phút"
+        return ""
     if code == "GAS_01" and metric == "gas":
         rate = _derived_num(derived, "gas_rate_of_rise")
-        if rate is None:
-            rate = 8.2
-        return f"Tốc độ tăng: {rate:+.1f} ppm/phút"
+        if rate is not None:
+            return f"Tốc độ tăng: {rate:+.1f} ppm/phút"
+        return ""
     if code == "PROBE_01" and metric == "temperature":
         ramp = _derived_num(derived, "temp_ramp_rate")
-        if ramp is None:
-            ramp = 12.0
-        return f"Ramp: {ramp:+.0f}°C/phút · Lệch setpoint {value - 850:.0f}°C"
+        ramp_str = f"Ramp: {ramp:+.0f}°C/phút · " if ramp is not None else ""
+        return f"{ramp_str}Lệch setpoint {value - 850:.0f}°C"
     return ""
 
 
 def _device_block(code: str, spec: Any, st: dict[str, Any], derived: dict[str, Any]) -> dict[str, Any]:
     metrics_live = dict(st.get("metrics") or {})
-    if not metrics_live:
-        metrics_live = dict(MOCK_VALUES.get(code) or {})
+    has_real_data = bool(metrics_live)
     fr = st.get("freshness") or {}
-    level = str(fr.get("level") or ("FRESH" if metrics_live else "OFFLINE"))
+    level = str(fr.get("level") or ("OFFLINE" if not has_real_data else "FRESH"))
     age = fr.get("age_s")
-    if age is None and metrics_live:
-        age = 1.2
     out_metrics: dict[str, Any] = {}
     worst = "ok"
     names = list(spec.metrics.keys()) or list(metrics_live.keys())
@@ -224,12 +223,55 @@ def _agg(code: str, name: str, pts: list, fallback: Any, window: str) -> dict[st
     }
 
 
+def _cross_device_metrics(ratio: float | None, gap: float | None, coh: float | None, hot: Any) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    trend = _derived_num(hot.get_derived("MOTOR_01") or {}, "current_load_trend_pct")
+    if ratio is not None:
+        result.append({
+            "id": "motor_specific_current",
+            "label": "Dòng/Tải (A/kg)",
+            "value": round(ratio, 4),
+            "unit": "A/kg",
+            "note": f"↑{trend:.1f}% trong 2h" if trend is not None else "",
+            "warn": ratio > 0.08,
+            "tooltip": "Tăng dần = ma sát cơ khí tăng, phát hiện trước khi dòng tuyệt đối vượt ngưỡng",
+        })
+    eff = _derived_num(hot.get_derived("CONVEYOR_01") or {}, "drive_efficiency")
+    if eff is not None:
+        eff_trend = _derived_num(hot.get_derived("CONVEYOR_01") or {}, "efficiency_trend_pct")
+        result.append({
+            "id": "drive_efficiency",
+            "label": "Hiệu suất truyền động",
+            "value": round(eff, 2),
+            "note": f"↓{abs(eff_trend):.1f}%" if eff_trend is not None and eff_trend < 0 else "",
+            "tooltip": "Ước lượng từ tải băng chuyền và dòng động cơ",
+        })
+    if gap is not None:
+        result.append({
+            "id": "line_motor_current_gap",
+            "label": "Chênh dòng LINE-MOTOR",
+            "value": round(gap, 1),
+            "unit": "A",
+            "note": "ổn định",
+            "tooltip": "LINE_01.current − MOTOR_01.current",
+        })
+    if coh is not None:
+        result.append({
+            "id": "furnace_coherence",
+            "label": "Đồng bộ PRESS↔PROBE",
+            "value": round(coh, 2),
+            "note": "r² · bình thường" if coh > 0.8 else "r² · cần kiểm tra",
+            "tooltip": "Tương quan áp suất lò và nhiệt đầu dò",
+        })
+    return result
+
+
 def build_snapshot(active_request: dict[str, Any] | None = None) -> dict[str, Any]:
     hot = get_hot_store()
     reg = _registry()
     devices: dict[str, Any] = {}
     online = 0
-    codes = list(reg.devices.keys()) or list(MOCK_VALUES.keys())
+    codes = list(reg.devices.keys()) or list(NAMES.keys())
     for code in codes:
         spec = reg.get(code)
         if spec is None:
@@ -241,18 +283,14 @@ def build_snapshot(active_request: dict[str, Any] | None = None) -> dict[str, An
         devices[code] = block
         if (block.get("freshness") or {}).get("level") in ("FRESH", "AGING"):
             online += 1
-    if online == 0:
-        online = 6
     windows = _stream_windows(hot, devices)
 
-    m_cur = (devices.get("MOTOR_01") or {}).get("metrics", {}).get("current", {}).get("value") or 18.4
-    c_load = (devices.get("CONVEYOR_01") or {}).get("metrics", {}).get("load", {}).get("value") or 210.0
-    l_cur = (devices.get("LINE_01") or {}).get("metrics", {}).get("current", {}).get("value") or 62.0
-    ratio = m_cur / c_load if c_load else 0.0
-    gap = l_cur - m_cur
+    m_cur = (devices.get("MOTOR_01") or {}).get("metrics", {}).get("current", {}).get("value")
+    c_load = (devices.get("CONVEYOR_01") or {}).get("metrics", {}).get("load", {}).get("value")
+    l_cur = (devices.get("LINE_01") or {}).get("metrics", {}).get("current", {}).get("value")
+    ratio = m_cur / c_load if (m_cur is not None and c_load) else None
+    gap = (l_cur - m_cur) if (l_cur is not None and m_cur is not None) else None
     coh = _derived_num(hot.get_derived("PRESS_01") or {}, "furnace_coherence")
-    if coh is None:
-        coh = 0.91
 
     derived_map = {code: hot.get_derived(code) or {} for code in devices}
     risk_blob = ops_risk(devices, derived_map)
@@ -299,39 +337,7 @@ def build_snapshot(active_request: dict[str, Any] | None = None) -> dict[str, An
             "chart_series": CHART_SERIES,
         },
         "devices": devices,
-        "cross_device": [
-            {
-                "id": "motor_specific_current",
-                "label": "Dòng/Tải (A/kg)",
-                "value": round(ratio, 4),
-                "unit": "A/kg",
-                "note": "↑18.3% trong 2h",
-                "warn": ratio > 0.08,
-                "tooltip": "Tăng dần = ma sát cơ khí tăng, phát hiện trước khi dòng tuyệt đối vượt ngưỡng",
-            },
-            {
-                "id": "drive_efficiency",
-                "label": "Hiệu suất truyền động",
-                "value": 0.82,
-                "note": "↓4.1%",
-                "tooltip": "Ước lượng từ tải băng chuyền và dòng động cơ",
-            },
-            {
-                "id": "line_motor_current_gap",
-                "label": "Chênh dòng LINE-MOTOR",
-                "value": round(gap, 1),
-                "unit": "A",
-                "note": "ổn định",
-                "tooltip": "LINE_01.current − MOTOR_01.current",
-            },
-            {
-                "id": "furnace_coherence",
-                "label": "Đồng bộ PRESS↔PROBE",
-                "value": round(float(coh), 2),
-                "note": "r² · bình thường",
-                "tooltip": "Tương quan áp suất lò và nhiệt đầu dò",
-            },
-        ],
+        "cross_device": _cross_device_metrics(ratio, gap, coh, hot),
         "active_request": active_request,
         "system_status": {"ok": True, "text": "Hoạt động bình thường"},
     }
@@ -403,7 +409,7 @@ def telemetry_frame(subscribe: set[str] | list[str] | None = None) -> dict[str, 
             "last_seen": block.get("last_seen"),
             "expected_interval_s": block.get("expected_interval_s") or 1.0,
             "primary": prim,
-            "secondary": sec if extra is None else sec,
+            "secondary": sec,
             "sliding_5m": _avg(hist_5, float(prim_val) if prim_val is not None else None),
             "tumbling_1m": _avg(hist_p, float(prim_val) if prim_val is not None else None),
             "history": {prim: hist_p, sec: hist_s},

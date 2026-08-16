@@ -14,7 +14,9 @@ from ingestion.mapping import MappingLoader
 from ingestion.mqtt_transport import load_dotenv
 from ingestion.normalizer import process_all
 from ingestion.quality_gate import QualityGate
-    hot_store = HotStore.from_url()
+from store.hot_store import HotStore
+
+log = logging.getLogger("mqtt_ingest")
 
 
 def run() -> None:
@@ -39,6 +41,10 @@ def run() -> None:
     derived = DerivedRegistry({})
     derive_engine = DeriveEngine.load(derived_path)
     hot_store = HotStore.from_url()
+    backend = type(hot_store.backend).__name__
+    log.info("hot store backend=%s", backend)
+    if backend == "InMemoryBackend":
+        log.warning("Redis not connected — API will not see these metrics unless it shares this process")
     producer = None
     if os.environ.get("INGEST_KAFKA", "0") in ("1", "true", "TRUE", "yes"):
         try:
@@ -48,9 +54,12 @@ def run() -> None:
         except Exception as e:
             log.warning("kafka producer skipped: %s", e)
 
+    n_ok = 0
+
     def handle(env) -> None:
+        nonlocal n_ok
         loader.reload()
-        for topic, value, key in process_all(
+        rows = process_all(
             env.payload,
             ingestion_ts=env.ingestion_ts,
             src_topic=env.source_id,
@@ -61,8 +70,14 @@ def run() -> None:
             devices=devices,
             hot_store=hot_store,
             derive_engine=derive_engine,
-        ):
-            if not topic or producer is None:
+        )
+        keys = [key for topic, _value, key in rows if topic and key]
+        n_ok += len(keys)
+        log.info("ingest topic=%s entities=%s n=%s", env.source_id, keys, n_ok)
+        if producer is None:
+            return
+        for topic, value, key in rows:
+            if not topic:
                 continue
             producer.produce(topic, value=value, key=(key.encode() if key else None))
 

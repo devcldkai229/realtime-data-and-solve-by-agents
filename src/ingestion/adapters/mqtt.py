@@ -83,7 +83,10 @@ class MqttAdapter:
             except queue.Empty:
                 continue
             if self._handler is not None:
-                self._handler(env)
+                try:
+                    self._handler(env)
+                except Exception:
+                    log.exception("mqtt handler failed topic=%s", env.source_id)
             if self._producer is not None:
                 self._producer.produce(
                     INGRESS_TOPIC,
@@ -134,4 +137,8 @@ class MqttAdapter:
         self._client = client
         self.start_workers()
         client.connect(self.host, self.port, keepalive=30)
-        client.loop_forever()
+        try:
+            client.loop_forever()
+        except KeyboardInterrupt:
+            log.info("mqtt ingest stopped")
+            self.stop()

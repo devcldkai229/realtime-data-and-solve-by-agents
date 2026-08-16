@@ -182,12 +182,15 @@ class HotStore:
         metrics: dict[str, float],
         ts: float,
         freshness: dict[str, Any] | None = None,
+        src_topic: str | None = None,
     ) -> None:
         mapping = {
             "ts": str(ts),
             "metrics": _dumps(metrics),
             "freshness": _dumps(freshness or {}),
         }
+        if src_topic:
+            mapping["src_topic"] = src_topic
         for k, v in metrics.items():
             mapping[k] = str(float(v))
         self.backend.set_state(code, mapping)
@@ -198,12 +201,13 @@ class HotStore:
             return {}
         metrics = _loads(raw.get("metrics") or "{}")
         if not isinstance(metrics, dict):
-            metrics = {k: float(v) for k, v in raw.items() if k not in ("ts", "metrics", "freshness")}
+            metrics = {k: float(v) for k, v in raw.items() if k not in ("ts", "metrics", "freshness", "src_topic")}
         return {
             "device_code": code,
             "ts": float(raw.get("ts") or 0.0),
             "metrics": {str(k): float(v) for k, v in (metrics or {}).items()},
             "freshness": _loads(raw.get("freshness") or "{}") or {},
+            "src_topic": raw.get("src_topic") or "",
         }
 
     def append_series(self, code: str, metric: str, ts: float, value: float) -> None:
