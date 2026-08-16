@@ -1,0 +1,36 @@
+input:
+  mqtt:
+    urls:
+      - "tcp://${BTC_MQTT_HOST}:${BTC_MQTT_PORT}"
+    topics:
+      - "${BTC_TOPIC_FILTER}"
+    client_id: "seal-ingest-${POD_NAME}"
+    qos: 1
+    clean_session: false
+    user: "${BTC_USER}"
+    password: "${BTC_PASS}"
+    keepalive: 30
+
+pipeline:
+  processors:
+    - mapping: |
+        meta ingestion_ts = timestamp_unix_nano() / 1000000000
+        meta src_topic    = meta("mqtt_topic")
+        meta msg_id       = uuid_v4()
+
+buffer:
+  system_window:
+    timestamp_mapping: root = now()
+    size: 1s
+
+output:
+  kafka_franz:
+    seed_brokers:
+      - "${KAFKA_BOOTSTRAP}"
+    topic: iot.ingress
+    key: '${! meta("src_topic") }'
+    compression: lz4
+    max_in_flight: 10
+    batching:
+      count: 500
+      period: 5ms

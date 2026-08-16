@@ -1,0 +1,17 @@
+entity_id:
+  from: "$.device.id"
+  fallback: topic_tail
+event_time:
+  from: "$.ts"
+  format: auto
+  fallback: ingestion_ts
+seq:
+  from: "$.seq"
+signals:
+  temp_c:
+    from: "$.data.temperature"
+  humidity:
+    from: "$.data.humidity"
+  pressure_hpa:
+    from: "$.data.pressure_hpa"
+raw_extra: "*"

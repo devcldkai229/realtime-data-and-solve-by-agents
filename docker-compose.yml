@@ -1,0 +1,200 @@
+services:
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.11
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp=1
+      - --memory=1G
+      - --mode=dev-container
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      - --pandaproxy-addr=internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr=internal://redpanda:8082,external://localhost:18082
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18081
+    ports:
+      - "19092:19092"
+      - "18081:18081"
+      - "18082:18082"
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  redpanda-console:
+    image: docker.redpanda.com/redpandadata/console:v2.7.2
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    ports:
+      - "8088:8080"
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+
+  topic-init:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.11
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    volumes:
+      - ./scripts/topic-init.sh:/topic-init.sh:ro
+    entrypoint: ["/bin/sh", "/topic-init.sh"]
+    restart: "no"
+    labels:
+      description: "one-shot: Exited(0) means topics exist — not a crash"
+    environment:
+      RPK_BROKERS: redpanda:9092
+
+  emqx:
+    image: emqx/emqx:5.8.4
+    ports:
+      - "1883:1883"
+      - "18083:18083"
+    environment:
+      EMQX_DASHBOARD__DEFAULT_USERNAME: admin
+      EMQX_DASHBOARD__DEFAULT_PASSWORD: public
+    healthcheck:
+      test: ["CMD", "emqx", "ctl", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  redis:
+    image: redis:7.4-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+      - --maxmemory
+      - 1gb
+      - --maxmemory-policy
+      - allkeys-lru
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: seal
+      POSTGRES_PASSWORD: seal
+      POSTGRES_DB: seal
+    volumes:
+      - timescale-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U seal -d seal"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  rp-connect:
+    image: docker.redpanda.com/redpandadata/connect:4.43.0
+    hostname: rp-connect
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      emqx:
+        condition: service_healthy
+    volumes:
+      - ./ingest/mqtt.yaml:/connect.yaml:ro
+    command: ["-c", "/connect.yaml"]
+    environment:
+      POD_NAME: rp-connect-1
+      BTC_MQTT_HOST: emqx
+      BTC_MQTT_PORT: "1883"
+      BTC_TOPIC_FILTER: "telemetry/#"
+      BTC_USER: ""
+      BTC_PASS: ""
+      KAFKA_BOOTSTRAP: redpanda:9092
+
+  # Remaining app services stay stubs until later stages.
+  normalizer:
+    profiles: ["apps"]
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  stream-worker:
+    profiles: ["apps"]
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  detector:
+    profiles: ["apps"]
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  rca-engine:
+    profiles: ["apps"]
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  agent-mesh:
+    profiles: ["apps"]
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  sink:
+    profiles: ["apps"]
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+
+  dispatcher:
+    profiles: ["apps"]
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    depends_on:
+      emqx:
+        condition: service_healthy
+
+  api:
+    profiles: ["apps"]
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  ws-gateway:
+    profiles: ["apps"]
+    image: alpine:3.20
+    command: ["sleep", "infinity"]
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  redpanda-data:
+  timescale-data:

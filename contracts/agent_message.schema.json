@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AgentMessage",
+  "type": "object",
+  "required": ["incident_id", "from_agent", "claims"],
+  "properties": {
+    "schema_version": {"type": "integer"},
+    "incident_id": {"type": "string"},
+    "turn": {"type": "integer"},
+    "from_agent": {"type": "string"},
+    "to_agent": {"type": "string"},
+    "model": {"type": "string"},
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["statement", "evidence"],
+        "properties": {
+          "statement": {"type": "string"},
+          "confidence": {"type": "number"},
+          "evidence": {
+            "type": "object",
+            "required": ["ref"],
+            "properties": {
+              "type": {"type": "string"},
+              "ref": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      }
+    },
+    "proposal": {"type": "object"},
+    "budget_used": {"type": "object"}
+  }
+}

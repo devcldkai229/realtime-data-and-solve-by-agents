@@ -1,0 +1,99 @@
+"""AG-2 Maintenance: checklist with expected values from ISO / manuals."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from agents.base import AgentContext, BaseAgent
+from agents.tools import call
+
+ISO_VIB_EXPECTED = {
+    "step": "Đo rung RMS ISO 10816 nhóm 2",
+    "text": "Đo vibration RMS 1 phút tại gối đỡ",
+    "expected": "≤ 2.8 mm/s (zone B); cảnh báo zone C ≥2.8; dừng zone D ≥4.5",
+    "source": "ISO 10816-3 group 2",
+}
+
+
+class Maintenance(BaseAgent):
+    agent_id = "AG2_MAINTENANCE"
+    tools_allowlist = frozenset(
+        {
+            "get_maintenance_history",
+            "search_manual",
+            "get_spare_parts",
+            "estimate_duration",
+        }
+    )
+
+    async def handle(self, payload: dict[str, Any], ctx: AgentContext) -> dict[str, Any]:
+        devices = list(payload.get("devices") or payload.get("target_devices") or ["MOTOR_01"])
+        code = devices[0]
+        hist = await call("get_maintenance_history", self.agent_id, {"device_code": code})
+        manual = await call("search_manual", self.agent_id, {"q": f"kiem tra {code} vong bi"})
+        parts = await call("get_spare_parts", self.agent_id, {"device_code": code})
+        dur = await call("estimate_duration", self.agent_id, {"task_type": "INSPECTION", "device_code": code})
+
+        hits = manual.get("hits") or []
+        hit_text = ""
+        if hits and isinstance(hits[0], dict):
+            hit_text = str(hits[0].get("body") or hits[0].get("title") or "")[:200]
+        part_list = parts.get("parts") or []
+        required = []
+        for p in part_list[:3]:
+            if isinstance(p, dict):
+                required.append(p.get("name") or p.get("sku") or p.get("id"))
+        duration = dur.get("estimated_duration_min")
+        checklist = [
+            dict(ISO_VIB_EXPECTED),
+            {
+                "step": "Đo dòng điện và nhiệt độ stator",
+                "text": "So sánh current/temperature với ngưỡng thiết bị",
+                "expected": "current < 22 A (warn), temperature < 80 °C",
+                "source": "devices.yaml / MOTOR_01",
+            },
+            {
+                "step": "Đối chiếu lịch sử bảo trì",
+                "text": "Xem lần sửa gần nhất và phụ tùng còn tồn",
+                "expected": hit_text or "Có biên bản bảo trì trong 6 tháng",
+                "source": "manual/maintenance_history",
+            },
+        ]
+        claims = [
+            {
+                "statement": f"Lịch sử bảo trì {code}",
+                "evidence": {"type": "maintenance_history", "ref": hist.get("ref") or f"maint:{code}"},
+            },
+            {
+                "statement": f"Thời lượng ước tính {duration} phút",
+                "evidence": {"type": "duration", "ref": dur.get("ref") or f"duration:{code}:INSPECTION"},
+            },
+            {
+                "statement": "Checklist bước rung theo ISO 10816",
+                "evidence": {"type": "manual", "ref": manual.get("ref") or "manual:ISO10816"},
+            },
+        ]
+        plan = {
+            "checklist": checklist,
+            "estimated_duration_min": duration,
+            "required_parts": required,
+            "required_skills": ["thợ điện", "đo rung"],
+            "safety_precautions": ["Khóa LOTO trước khi mở nắp gối đỡ", "PPE"],
+        }
+        draft = {
+            "device_code": code,
+            "task_type": "INSPECTION",
+            "priority": "HIGH",
+            "title": f"Kiểm tra {code} trước ca",
+            "checklist": checklist,
+            "estimated_duration_min": duration,
+            "required_parts": required,
+        }
+        return {
+            "agent": self.agent_id,
+            "inspection_plan": plan,
+            "work_order_draft": draft,
+            "summary": f"Checklist {len(checklist)} bước cho {code}",
+            "claims": claims,
+            "recommendation": "CREATE_WORK_ORDER",
+        }

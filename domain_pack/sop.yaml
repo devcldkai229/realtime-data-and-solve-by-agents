@@ -1,0 +1,7 @@
+documents:
+  - id: SOP-TIEU-UNG-03
+    section: "4.2"
+    text: "CRITICAL rain flood EXEC_DRAINAGE_PUMPS. Do not EXEC_MISTING when raining."
+  - id: SOP-ALERT
+    section: "1.0"
+    text: "Cảnh báo vận hành: SEND_ALERT khi WARNING hoặc CRITICAL."

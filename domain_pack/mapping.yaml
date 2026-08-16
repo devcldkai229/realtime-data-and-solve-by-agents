@@ -1,0 +1,62 @@
+# Track C factory payload. Unknown BTC paths: sniff in GĐ 0 then adjust `from`.
+# entity_id fallback keeps the local weather mock working.
+
+entity_id:
+  from: "$.device_code"
+  fallback: "$.device.id"
+entity_type:
+  from: "$.device_type"
+event_time:
+  from: "$.ts"
+  format: auto
+  fallback: ingestion_ts
+seq:
+  from: "$.seq"
+signals:
+  current:
+    from: "$.data.current"
+    fastlane: kalman
+  vibration:
+    from: "$.data.vibration"
+    fastlane: kalman
+  temperature:
+    from: "$.data.temperature"
+    fastlane: kalman
+  voltage:
+    from: "$.data.voltage"
+    fastlane: kalman
+  speed:
+    from: "$.data.speed"
+    fastlane: robust_z
+  load:
+    from: "$.data.load"
+    fastlane: robust_z
+  pressure:
+    from: "$.data.pressure"
+    fastlane: threshold_rate
+  gas:
+    from: "$.data.gas"
+    fastlane: threshold_rate
+  humidity:
+    from: "$.data.humidity"
+    fastlane: robust_z
+  pressure_hpa:
+    from: "$.data.pressure_hpa"
+    fastlane: kalman
+  temp_c:
+    from: "$.data.temp_c"
+    fastlane: kalman
+bounds:
+  current: [0, 200]
+  vibration: [0, 20]
+  temperature: [0, 1200]
+  voltage: [0, 500]
+  speed: [0, 3]
+  load: [0, 500]
+  pressure: [0, 20]
+  gas: [0, 1000]
+  humidity: [0, 100]
+  humidity_pct: [0, 100]
+  pressure_hpa: [800, 1100]
+  temp_c: [-40, 80]
+raw_extra: "*"

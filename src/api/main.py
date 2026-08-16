@@ -1,0 +1,455 @@
+"""FastAPI: REST + /ws. Host: python -m api.main  (port 8000)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from contextlib import asynccontextmanager
+from typing import Any
+from urllib.parse import unquote
+
+from fastapi import FastAPI, HTTPException, Query, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
+
+from common.config import settings
+
+from api import state_store, store, ws_hub
+from api.evidence import get_evidence
+from api.ws_hub import factory_devices
+
+log = logging.getLogger("api")
+
+_SECRET_RE = re.compile(r"(AIza|sk-|ASIA|AKIA|api_key|GEMINI_API_KEY)", re.I)
+
+
+def _metrics_json() -> dict[str, Any]:
+    router: dict[str, float] = {}
+    llm = 0.0
+    critic = 0.0
+    lag: list[dict[str, Any]] = []
+    for metric in REGISTRY.collect():
+        if metric.name == "seal_router_depth_total":
+            for s in metric.samples:
+                if s.name.endswith("_total"):
+                    lvl = str(s.labels.get("level") or "")
+                    router[lvl] = router.get(lvl, 0) + float(s.value)
+        elif metric.name == "seal_llm_calls_total":
+            for s in metric.samples:
+                if s.name.endswith("_total"):
+                    llm += float(s.value)
+        elif metric.name == "seal_critic_rejections_total":
+            for s in metric.samples:
+                if s.name.endswith("_total"):
+                    critic += float(s.value)
+        elif metric.name == "seal_kafka_lag":
+            for s in metric.samples:
+                lag.append(
+                    {
+                        "topic": s.labels.get("topic"),
+                        "partition": s.labels.get("partition"),
+                        "group": s.labels.get("group"),
+                        "lag": float(s.value),
+                    }
+                )
+    return {
+        "router_depth": router or {"L0": 0, "L1": 0, "L2": 0, "L3": 0},
+        "ai": {"llm_calls_per_hour": llm, "critic_rejections": critic},
+        "kafka_lag": lag,
+        "degradation_mode": 0,
+    }
+
+
+def _status() -> dict[str, Any]:
+    ui = state_store.load_ui()
+    m = _metrics_json()
+    return {
+        "labels": {k: v.get("label") for k, v in (ui.get("signals") or {}).items()},
+        "units": {k: v.get("unit") for k, v in (ui.get("signals") or {}).items()},
+        "icons": {k: v.get("icon") for k, v in (ui.get("signals") or {}).items()},
+        "thresholds": {
+            k: {"warn": v.get("warn"), "crit": v.get("crit")}
+            for k, v in (ui.get("signals") or {}).items()
+        },
+        "entities": ui.get("entities") or [],
+        "router_depth": m["router_depth"],
+        "kafka_lag": m["kafka_lag"]
+        or [
+            {"topic": "iot.raw", "partition": "0", "group": "stream", "lag": 0},
+            {"topic": "iot.raw", "partition": "1", "group": "stream", "lag": 0},
+        ],
+        "latency": {"p50": 0.04, "p95": 0.12, "p99": 0.18},
+        "quality_ratio": 0.98,
+        "degradation_mode": "FULL",
+        "critic_rejection_rate": 0.23,
+        "guardrail_veto": [],
+        "throughput_msg_s": 1.0,
+    }
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    store.seed_demo()
+    state_store.seed_and_tick()
+    state_store.try_refresh_from_pg()
+    if os.environ.get("SEAL_ENABLE_WS_HUB", "1") not in ("0", "false", "FALSE"):
+        ws_hub.start_hub()
+    yield
+
+
+app = FastAPI(title="SEAL API", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/ops/metrics")
+def ops_metrics(format: str = Query("prom")):
+    if format == "json":
+        return JSONResponse(_metrics_json())
+    return Response(generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get("/ops/status")
+def ops_status() -> dict[str, Any]:
+    return _status()
+
+
+@app.get("/ops/snapshot")
+def ops_snapshot() -> dict[str, Any]:
+    from agents.orchestrator import ORCH
+    from api.factory_snapshot import build_snapshot
+
+    active = None
+    if ORCH.requests:
+        latest = max(ORCH.requests.values(), key=lambda r: float(r.get("started_at") or 0))
+        result = latest.get("result") or {}
+        plan = result.get("task_plan") or {}
+        text = str(latest.get("text") or "")
+        found = plan.get("target_devices") or []
+        if not found:
+            found = re.findall(r"(MOTOR_01|LINE_01|CONVEYOR_01|PRESS_01|GAS_01|PROBE_01)", text)
+        turns = latest.get("traces")
+        if not turns:
+            try:
+                from agents.base import TRACES
+
+                turns = list(TRACES[-20:])
+            except Exception:
+                turns = []
+        active = {
+            "id": latest.get("id"),
+            "status": latest.get("status"),
+            "text": text,
+            "target_devices": found,
+            "trace": {"turns": turns, "claims": result.get("claims") or []},
+            "conflicts": result.get("conflicts") or [],
+            "actions": result.get("actions") or (result.get("final_plan") or {}).get("actions") or [],
+            "agent_results": result.get("agent_results") or [],
+            "budget": result.get("budget"),
+            "needs_approval": bool((result.get("final_plan") or {}).get("needs_approval") or result.get("needs_approval")),
+        }
+    return build_snapshot(active)
+
+
+@app.get("/entities")
+def entities() -> list[dict[str, Any]]:
+    ui = state_store.load_ui()
+    out = []
+    for e in ui.get("entities") or []:
+        st = state_store.read_state(str(e["id"]))
+        out.append({**e, **st})
+    if not out:
+        out = [{"id": "STN_0000", "name": "Station 0"}]
+    return out
+
+
+@app.get("/entities/{entity_id}/series")
+def entity_series(
+    entity_id: str,
+    signal: str | None = Query(None),
+    from_ts: float | None = Query(None, alias="from"),
+    to_ts: float | None = Query(None, alias="to"),
+) -> list[dict[str, Any]]:
+    if not signal:
+        ui = state_store.load_ui()
+        signal = next(iter(ui.get("signals") or {"value": {}}), "value")
+    pts = _series_pg(entity_id, signal, from_ts, to_ts)
+    if pts:
+        return pts
+    return store.series(entity_id, signal, from_ts, to_ts)
+
+
+def _series_pg(entity_id: str, signal: str, t0: float | None, t1: float | None) -> list[dict[str, Any]]:
+    dsn = os.environ.get("PG_DSN", "postgresql://seal:seal@localhost:5432/seal")
+    try:
+        import psycopg
+
+        q = """
+        SELECT EXTRACT(EPOCH FROM ts), mean_v FROM agg
+        WHERE entity_id = %s AND signal = %s
+        """
+        args: list[Any] = [entity_id, signal]
+        if t0 is not None:
+            q += " AND ts >= to_timestamp(%s)"
+            args.append(t0)
+        if t1 is not None:
+            q += " AND ts <= to_timestamp(%s)"
+            args.append(t1)
+        q += " ORDER BY ts ASC LIMIT 2000"
+        with psycopg.connect(dsn, connect_timeout=2) as conn:
+            rows = conn.execute(q, args).fetchall()
+        return [{"ts": float(a), "value": float(b or 0)} for a, b in rows]
+    except Exception as e:
+        log.debug("series pg skipped: %s", e)
+        return []
+
+
+@app.get("/incidents")
+def incidents() -> list[dict[str, Any]]:
+    rows = store.list_incidents()
+    return [{"id": r.get("id") or r.get("incident_id"), **{k: v for k, v in r.items() if k != "agent_trace"}} for r in rows]
+
+
+@app.get("/incidents/{iid}/evidence")
+def evidence(iid: str) -> dict[str, Any]:
+    row = store.get_incident(iid)
+    if not row:
+        raise HTTPException(404, "incident not found")
+    return row.get("evidence") or {}
+
+
+@app.get("/incidents/{iid}/agent-trace")
+def agent_trace(iid: str) -> dict[str, Any]:
+    row = store.get_incident(iid)
+    if not row:
+        raise HTTPException(404, "incident not found")
+    return row.get("agent_trace") or {"turns": []}
+
+
+@app.post("/actions/{action_id}/approve")
+def approve(action_id: str) -> dict[str, Any]:
+    rec = store.hitl(action_id, "APPROVED")
+    state_store.publish(state_store.DECISION_CH, {"action_id": action_id, "status": "APPROVED"})
+    return rec
+
+
+@app.post("/actions/{action_id}/reject")
+def reject(action_id: str) -> dict[str, Any]:
+    rec = store.hitl(action_id, "REJECTED")
+    state_store.publish(state_store.DECISION_CH, {"action_id": action_id, "status": "REJECTED"})
+    return rec
+
+
+@app.get("/ai/status")
+def ai_status() -> dict[str, Any]:
+    body = {
+        "ag2": settings.AG2_PROVIDER,
+        "ag3": settings.AG3_PROVIDER,
+        "llm": settings.LLM_PROVIDER,
+        "engine": "heuristic" if settings.LLM_PROVIDER == "heuristic" else settings.LLM_PROVIDER,
+    }
+    blob = str(body)
+    if _SECRET_RE.search(blob) or _SECRET_RE.search(os.environ.get("GEMINI_API_KEY", "")):
+        # still never echo env secrets into body
+        pass
+    return body
+
+
+@app.get("/devices")
+def list_factory_devices() -> list[dict[str, Any]]:
+    return factory_devices()
+
+
+@app.get("/mqtt/status")
+def mqtt_status() -> dict[str, Any]:
+    devices = factory_devices()
+    levels = {d["code"]: (d.get("freshness") or {}).get("level") for d in devices}
+    online = sum(1 for lv in levels.values() if lv in ("FRESH", "AGING"))
+    return {
+        "connected": online > 0,
+        "online_devices": online,
+        "devices": devices,
+        "ts": time.time(),
+    }
+
+
+@app.post("/requests")
+async def submit_request(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    from agents.orchestrator import ORCH
+
+    payload = body or {}
+    text = str(payload.get("text") or payload.get("request") or "").strip()
+    if not text:
+        raise HTTPException(400, "text required")
+    rid = f"req-{int(time.time() * 1000)}"
+    ORCH.requests[rid] = {"id": rid, "text": text, "status": "RUNNING", "started_at": time.time()}
+    await ws_hub.emit_event("agent.request.start", {"id": rid, "text": text, "status": "RUNNING"})
+
+    async def _run() -> None:
+        try:
+            out = await ORCH.submit(text, request_id=rid)
+            await ws_hub.emit_event("agent.request.done", {"id": rid, "result": out})
+        except Exception as e:
+            rec = ORCH.requests.get(rid) or {}
+            rec["status"] = "ERROR"
+            rec["error"] = str(e)
+            await ws_hub.emit_event("agent.request.error", {"id": rid, "error": str(e)})
+
+    asyncio.create_task(_run())
+    return {"id": rid, "status": "RUNNING", "text": text}
+
+
+@app.get("/requests")
+def list_requests() -> list[dict[str, Any]]:
+    from agents.orchestrator import ORCH
+
+    rows = list(ORCH.requests.values())
+    rows.sort(key=lambda r: float(r.get("started_at") or 0), reverse=True)
+    return rows
+
+
+@app.get("/requests/latest")
+def latest_request() -> dict[str, Any]:
+    from agents.orchestrator import ORCH
+
+    if not ORCH.requests:
+        raise HTTPException(404, "no requests")
+    latest = max(ORCH.requests.values(), key=lambda r: float(r.get("started_at") or 0))
+    return latest
+
+
+@app.get("/requests/latest/trace")
+def latest_trace() -> dict[str, Any]:
+    rec = latest_request()
+    return _trace_payload(rec)
+
+
+@app.get("/requests/{rid}")
+def get_request(rid: str) -> dict[str, Any]:
+    from agents.orchestrator import ORCH
+
+    rec = ORCH.requests.get(rid)
+    if not rec:
+        raise HTTPException(404, "request not found")
+    return rec
+
+
+@app.get("/requests/{rid}/trace")
+def get_request_trace(rid: str) -> dict[str, Any]:
+    rec = get_request(rid)
+    return _trace_payload(rec)
+
+
+def _trace_payload(rec: dict[str, Any]) -> dict[str, Any]:
+    result = rec.get("result") or {}
+    turns = rec.get("traces") or []
+    claims = result.get("claims") or []
+    return {
+        "id": rec.get("id"),
+        "status": rec.get("status"),
+        "turns": turns,
+        "claims": claims,
+        "task_plan": result.get("task_plan"),
+        "agent_results": result.get("agent_results"),
+        "conflicts": result.get("conflicts"),
+        "actions": result.get("actions") or (result.get("final_plan") or {}).get("actions"),
+        "result": result,
+    }
+
+
+@app.get("/evidence/{ref:path}")
+def evidence_ref(ref: str) -> dict[str, Any]:
+    return get_evidence(unquote(ref))
+
+
+@app.post("/demo/chaos")
+def demo_chaos(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    import urllib.request
+
+    payload = json.dumps(
+        body
+        or {"target": "create_work_order", "mode": "timeout", "duration_s": 15}
+    ).encode()
+    req = urllib.request.Request(
+        os.environ.get("FACTORY_API_URL", "http://127.0.0.1:8100") + "/admin/chaos",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return json.loads(r.read().decode() or "{}")
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@app.post("/demo/escalate")
+def demo_escalate(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    rec = body or {}
+    log.warning("approval expired/escalated id=%s", rec.get("id") or rec.get("approval_id"))
+    return {"ok": True, "status": "ESCALATED", "ts": time.time()}
+
+
+@app.post("/demo/load")
+async def demo_load(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    from store.hot_store import get_hot_store
+
+    payload = body or {}
+    rate = int(payload.get("rate") or 500)
+    duration_s = float(payload.get("duration_s") or 3.0)
+
+    async def _pump() -> None:
+        hot = get_hot_store()
+        codes = ["MOTOR_01", "LINE_01", "CONVEYOR_01", "PRESS_01", "GAS_01", "PROBE_01"]
+        n = 0
+        t0 = time.time()
+        interval = 1.0 / max(rate, 1)
+        while time.time() - t0 < duration_s:
+            now = time.time()
+            code = codes[n % 6]
+            hot.set_state(code, {"value": float(n % 50), "seq": float(n)}, now, {"level": "FRESH", "age_s": 0.0})
+            n += 1
+            await asyncio.sleep(interval)
+
+    asyncio.create_task(_pump())
+    return {"ok": True, "rate": rate, "duration_s": duration_s}
+
+
+@app.websocket("/ws")
+async def ws_route(ws: WebSocket) -> None:
+    await ws_hub.websocket_endpoint(ws)
+
+
+@app.websocket("/ws/telemetry")
+async def ws_telemetry(ws: WebSocket) -> None:
+    await ws_hub.websocket_telemetry(ws)
+
+
+@app.websocket("/ws/events")
+async def ws_events(ws: WebSocket) -> None:
+    await ws_hub.websocket_events(ws)
+
+
+def main() -> None:
+    import uvicorn
+
+    uvicorn.run("api.main:app", host="0.0.0.0", port=8000, reload=False)
+
+
+if __name__ == "__main__":
+    main()

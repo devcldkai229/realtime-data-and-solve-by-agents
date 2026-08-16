@@ -1,0 +1,281 @@
+"""AG-5 Action: deterministic idempotency, LIST-before-retry, verify, re-plan."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from agents.base import AgentContext, BaseAgent
+from agents.tools import call
+from control.guardrail import check_all
+from control.idempotency import make_key, remember
+from control.verifier import verify_resource
+
+VERIFY_FIELDS = ("device_code", "task_type", "priority", "status", "shift_id")
+
+
+class Action(BaseAgent):
+    agent_id = "AG5_ACTION"
+    tools_allowlist = frozenset(
+        {
+            "create_work_order",
+            "list_work_orders",
+            "get_work_order",
+            "create_incident",
+            "request_approval",
+            "send_notification",
+            "create_report",
+            "get_data_freshness",
+        }
+    )
+
+    async def create_work_order_safe(self, payload: dict[str, Any]) -> dict[str, Any]:
+        device = str(payload.get("device_code") or payload.get("device") or "MOTOR_01")
+        task_type = str(payload.get("task_type") or "INSPECTION")
+        intent = str(payload.get("intent") or "CREATE_WORK_ORDER")
+        shift_id = str(payload.get("shift_id") or "")
+        requester = str(payload.get("requester") or "AG5_ACTION")
+        priority = str(payload.get("priority") or "HIGH")
+        key = payload.get("idempotency_key") or make_key(intent, device, task_type, shift_id, requester)
+
+        fr = await call("get_data_freshness", self.agent_id, {"device_code": device})
+        fr_body = fr.get("freshness") or {}
+        action_ctx: dict[str, Any] = {
+            "action_id": "CREATE_WORK_ORDER",
+            "device_code": device,
+            "devices": [device],
+            "confidence": float(payload.get("confidence") or 1.0),
+        }
+        if fr_body.get("age_s") is not None:
+            action_ctx["freshness"] = str(fr_body.get("level") or "OFFLINE")
+        g = check_all(action_ctx)
+        guard = g.as_dict()
+        if g.verdict == "VETO":
+            return await self._replan(device, key, guard, "guardrail VETO")
+        if g.verdict == "REQUIRE_HUMAN":
+            ap = await call(
+                "request_approval",
+                self.agent_id,
+                {
+                    "action": "CREATE_WORK_ORDER",
+                    "rationale": g.explanation,
+                    "idempotency_key": make_key("APPROVAL", device, task_type, shift_id, requester),
+                    "device_code": device,
+                },
+            )
+            return {
+                "status": "PENDING_APPROVAL",
+                "guardrail": guard,
+                "approval": ap,
+                "note": g.explanation,
+                "verification": None,
+                "claims": [
+                    {
+                        "statement": f"Yêu cầu phê duyệt vì {g.rule}",
+                        "evidence": {"type": "api", "ref": ap.get("ref") or "api:/approvals"},
+                    }
+                ],
+            }
+
+        args = {
+            "device_code": device,
+            "task_type": task_type,
+            "priority": priority,
+            "status": payload.get("status") or "OPEN",
+            "shift_id": shift_id or None,
+            "title": payload.get("title") or f"Kiểm tra {device}",
+            "idempotency_key": key,
+            "requested_by": requester,
+            "checklist": payload.get("checklist") or [],
+            "evidence": payload.get("evidence") or [],
+        }
+        created = await call("create_work_order", self.agent_id, args, timeout_s=5.0)
+        if created.get("error") == "TOOL_TIMEOUT":
+            return await self._recover_timeout(device, key, args, guard)
+
+        if created.get("error"):
+            return await self._replan(device, key, guard, created.get("error") or "TOOL_FAILED")
+
+        wid = str(created.get("id") or "")
+        if not wid:
+            listed = await call("list_work_orders", self.agent_id, {"idempotency_key": key})
+            wos = listed.get("work_orders") or []
+            if wos:
+                wid = str(wos[0].get("id") or "")
+                created = wos[0]
+            else:
+                return {
+                    "status": "FAILED",
+                    "partial": True,
+                    "note": "KHÔNG có work order nào được tạo (đã kiểm chứng bằng LIST).",
+                    "next_action": "Đề xuất tạo thủ công",
+                    "guardrail": guard,
+                    "verification": {"status": "NOT_FOUND", "checked_fields": 0, "mismatches": []},
+                    "claims": [{"statement": "Không tạo được WO", "evidence": {"ref": listed.get("ref")}}],
+                }
+
+        remember(key, wid)
+        expected = {f: args.get(f) for f in VERIFY_FIELDS}
+        ver = verify_resource("work_order", wid, expected)
+        return {
+            "status": "CREATED",
+            "wo": created,
+            "id": wid,
+            "idempotency_key": key,
+            "guardrail": guard,
+            "verification": ver.as_dict(),
+            "note": "Tạo work order thành công",
+            "claims": [
+                {
+                    "statement": f"Work order {wid} cho {device}",
+                    "evidence": {"type": "api", "ref": created.get("ref") or f"wo:{wid}"},
+                }
+            ],
+        }
+
+    async def _recover_timeout(
+        self,
+        device: str,
+        key: str,
+        args: dict[str, Any],
+        guard: dict[str, Any],
+    ) -> dict[str, Any]:
+        listed = await call("list_work_orders", self.agent_id, {"idempotency_key": key})
+        existing = listed.get("work_orders") or []
+        if existing:
+            wo = existing[0]
+            wid = str(wo.get("id") or "")
+            ver = verify_resource("work_order", wid, {f: args.get(f) for f in VERIFY_FIELDS})
+            return {
+                "status": "CREATED_RECOVERED",
+                "wo": wo,
+                "id": wid,
+                "idempotency_key": key,
+                "guardrail": guard,
+                "verification": ver.as_dict(),
+                "note": "Tool timeout nhưng đã tạo. Xác nhận bằng truy vấn lại.",
+                "claims": [{"statement": f"WO recovered {wid}", "evidence": {"ref": listed.get("ref")}}],
+            }
+        retry = await call("create_work_order", self.agent_id, args, timeout_s=10.0)
+        if retry.get("error") == "TOOL_TIMEOUT":
+            listed2 = await call("list_work_orders", self.agent_id, {"idempotency_key": key})
+            existing2 = listed2.get("work_orders") or []
+            if existing2:
+                wo = existing2[0]
+                ver = verify_resource("work_order", str(wo.get("id") or ""), {f: args.get(f) for f in VERIFY_FIELDS})
+                return {
+                    "status": "CREATED_ON_RETRY",
+                    "wo": wo,
+                    "id": wo.get("id"),
+                    "guardrail": guard,
+                    "verification": ver.as_dict(),
+                    "note": "Timeout lần 1; lần 2 xác nhận đã có bản ghi.",
+                    "claims": [{"statement": "retry recovered", "evidence": {"ref": listed2.get("ref")}}],
+                }
+            return {
+                "status": "FAILED",
+                "partial": True,
+                "note": "KHÔNG có work order nào được tạo (đã kiểm chứng bằng LIST).",
+                "next_action": "Đề xuất tạo thủ công",
+                "guardrail": guard,
+                "verification": {"status": "NOT_FOUND", "checked_fields": 0, "mismatches": []},
+                "claims": [{"statement": "timeout both attempts", "evidence": {"ref": listed2.get("ref")}}],
+            }
+        if retry.get("error"):
+            return await self._replan(device, key, guard, str(retry.get("error")))
+        wid = str(retry.get("id") or "")
+        ver = verify_resource("work_order", wid, {f: args.get(f) for f in VERIFY_FIELDS})
+        return {
+            "status": "CREATED_ON_RETRY",
+            "wo": retry,
+            "id": wid,
+            "idempotency_key": key,
+            "guardrail": guard,
+            "verification": ver.as_dict(),
+            "note": "Timeout lần 1; tạo thành công khi thử lại cùng key.",
+            "claims": [{"statement": f"WO {wid}", "evidence": {"ref": retry.get("ref") or f"wo:{wid}"}}],
+        }
+
+    async def _replan(self, device: str, key: str, guard: dict[str, Any], reason: str) -> dict[str, Any]:
+        ntf_key = make_key("NOTIFY", device, "INSPECTION", "", "AG5_ACTION")
+        inc_key = make_key("INCIDENT", device, "INSPECTION", "", "AG5_ACTION")
+        ntf = await call(
+            "send_notification",
+            self.agent_id,
+            {
+                "title": f"Cần kiểm tra thủ công {device}",
+                "body": f"Tool/guardrail: {reason}",
+                "idempotency_key": ntf_key,
+            },
+        )
+        inc = await call(
+            "create_incident",
+            self.agent_id,
+            {
+                "device_code": device,
+                "title": f"Không tạo được work order {device}",
+                "description": reason,
+                "idempotency_key": inc_key,
+            },
+        )
+        return {
+            "status": "FAILED",
+            "partial": True,
+            "replan": True,
+            "note": f"KHÔNG có work order nào được tạo (đã kiểm chứng bằng LIST). Lý do: {reason}",
+            "next_action": "Tạo notification cho kỹ sư + ghi incident",
+            "notification": ntf,
+            "incident": inc,
+            "guardrail": guard,
+            "verification": {"status": "NOT_FOUND", "checked_fields": 0, "mismatches": []},
+            "idempotency_key": key,
+            "claims": [
+                {"statement": "Đã gửi thông báo kỹ sư", "evidence": {"ref": ntf.get("ref") or "api:/notifications"}},
+                {"statement": "Đã ghi incident", "evidence": {"ref": inc.get("ref") or "api:/incidents"}},
+            ],
+        }
+
+    async def handle(self, payload: dict[str, Any], ctx: AgentContext) -> dict[str, Any]:
+        kind = str(payload.get("kind") or payload.get("action") or "CREATE_WORK_ORDER")
+        if kind in ("REQUEST_APPROVAL", "request_approval"):
+            key = payload.get("idempotency_key") or make_key(
+                "APPROVAL",
+                str(payload.get("device") or payload.get("action") or "LINE"),
+                "REQUEST",
+                "",
+                "AG5_ACTION",
+            )
+            ap = await call(
+                "request_approval",
+                self.agent_id,
+                {
+                    "action": payload.get("action") or "STOP_PRODUCTION_LINE",
+                    "rationale": payload.get("rationale") or "",
+                    "options": payload.get("options") or [],
+                    "idempotency_key": key,
+                },
+            )
+            return {
+                "status": "PENDING_APPROVAL",
+                "approval": ap,
+                "claims": [{"statement": "Đã tạo yêu cầu phê duyệt", "evidence": {"ref": ap.get("ref")}}],
+            }
+        if kind in ("CREATE_REPORT", "create_report"):
+            key = payload.get("idempotency_key") or make_key("REPORT", "ALL", "DECISION", "", "AG5_ACTION")
+            rpt = await call(
+                "create_report",
+                self.agent_id,
+                {"title": payload.get("title") or "decision", "body": payload.get("body") or "", "idempotency_key": key},
+            )
+            rid = str(rpt.get("id") or "")
+            ver = verify_resource("report", rid, {"title": payload.get("title") or "decision"}) if rid else None
+            return {
+                "status": "CREATED",
+                "report": rpt,
+                "verification": ver.as_dict() if ver else {"status": "NOT_FOUND", "checked_fields": 0, "mismatches": []},
+                "claims": [{"statement": "Báo cáo quyết định", "evidence": {"ref": rpt.get("ref")}}],
+            }
+        out = await self.create_work_order_safe(payload)
+        out.setdefault("agent", self.agent_id)
+        out["ts"] = time.time()
+        return out

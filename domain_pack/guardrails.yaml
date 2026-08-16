@@ -1,0 +1,46 @@
+# Track C Smart Factory guardrails. Farm rule kept for legacy mesh tests.
+
+rules:
+  - id: NO_MISTING_WHEN_RAINING
+    action_id: EXEC_MISTING
+    when: rain_mmh > 5
+    verdict: VETO
+
+sops:
+  - id: SOP-TIEU-UNG-03
+    text: "Khi ngập / mưa lớn bật bơm tiêu. Không phun sương khi mưa."
+
+actions:
+  - STOP_PRODUCTION_LINE
+  - INCREASE_MOTOR_LOAD
+  - DECREASE_MOTOR_LOAD
+  - VENTILATE_AREA
+  - EVACUATE_AREA
+  - CREATE_WORK_ORDER
+  - CREATE_INCIDENT
+  - SEND_NOTIFICATION
+  - CREATE_REPORT
+  - REQUEST_APPROVAL
+  - EXEC_MISTING
+  - EXEC_DRAINAGE_PUMPS
+  - SEND_ALERT
+  - NOOP
+
+irreversible:
+  STOP_PRODUCTION_LINE:
+    explanation: "Dừng dây chuyền gây thiệt hại kinh tế lớn"
+  EVACUATE_AREA:
+    explanation: "Sơ tán khu vực là hành động không hoàn nguyên dễ dàng"
+
+physics:
+  STOP_PRODUCTION_LINE:
+    irreversible: true
+    explanation: "Dừng dây chuyền gây thiệt hại kinh tế lớn"
+  INCREASE_MOTOR_LOAD:
+    - expr: "MOTOR_01.temperature < 80"
+      explanation: "Không tăng tải khi động cơ đã nóng"
+    - expr: "vib_rms_1m < 4.5"
+      explanation: "Không tăng tải khi rung ở ISO zone D"
+  VENTILATE_AREA:
+    - expr: "GAS_01.freshness in ['FRESH','AGING']"
+      explanation: "Không quyết định thông gió dựa trên dữ liệu khí cũ"

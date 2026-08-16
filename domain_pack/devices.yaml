@@ -1,0 +1,117 @@
+# Track C Smart Factory — device registry.
+# Thresholds are starting values; adjust after MQTT sniff.
+
+MOTOR_01:
+  name_vi: "Động cơ băng chuyền"
+  type: motor
+  criticality: HIGH
+  production_line: LINE_A
+  related_devices: [CONVEYOR_01, LINE_01]
+  expected_interval_s: 1.0
+  metrics:
+    current:
+      unit: A
+      physical_range: [0, 50]
+      warn_threshold: 22
+      critical_threshold: 28
+      bad_direction: high
+    vibration:
+      unit: mm/s
+      physical_range: [0, 20]
+      warn_threshold: 2.8
+      critical_threshold: 4.5
+      bad_direction: high
+    temperature:
+      unit: "°C"
+      physical_range: [0, 150]
+      warn_threshold: 80
+      critical_threshold: 95
+      bad_direction: high
+
+LINE_01:
+  name_vi: "Đường dây điện"
+  type: electrical_line
+  criticality: CRITICAL
+  production_line: LINE_A
+  related_devices: [MOTOR_01]
+  expected_interval_s: 1.0
+  metrics:
+    voltage:
+      unit: V
+      physical_range: [0, 500]
+      warn_threshold: 342
+      critical_threshold: 418
+      setpoint: 380
+      bad_direction: both
+    current:
+      unit: A
+      physical_range: [0, 200]
+      warn_threshold: 80
+      critical_threshold: 100
+      bad_direction: high
+
+CONVEYOR_01:
+  name_vi: "Băng chuyền"
+  type: conveyor
+  criticality: MEDIUM
+  production_line: LINE_A
+  related_devices: [MOTOR_01]
+  expected_interval_s: 1.0
+  metrics:
+    speed:
+      unit: m/s
+      physical_range: [0, 3]
+      warn_threshold: 1.4
+      critical_threshold: 2.0
+      bad_direction: both
+    load:
+      unit: kg
+      physical_range: [0, 500]
+      warn_threshold: 400
+      critical_threshold: 480
+      bad_direction: high
+
+PRESS_01:
+  name_vi: "Máy ép / lò áp suất"
+  type: press
+  criticality: HIGH
+  production_line: LINE_A
+  related_devices: [PROBE_01, GAS_01]
+  expected_interval_s: 1.0
+  metrics:
+    pressure:
+      unit: bar
+      physical_range: [0, 20]
+      warn_threshold: 10
+      critical_threshold: 14
+      bad_direction: high
+
+GAS_01:
+  name_vi: "Cảm biến khí"
+  type: gas_sensor
+  criticality: CRITICAL
+  production_line: LINE_A
+  related_devices: [PROBE_01, PRESS_01]
+  expected_interval_s: 1.0
+  metrics:
+    gas:
+      unit: ppm
+      physical_range: [0, 1000]
+      warn_threshold: 50
+      critical_threshold: 100
+      bad_direction: high
+
+PROBE_01:
+  name_vi: "Đầu dò nhiệt lò"
+  type: temperature_probe
+  criticality: HIGH
+  production_line: LINE_A
+  related_devices: [PRESS_01, GAS_01]
+  expected_interval_s: 1.0
+  metrics:
+    temperature:
+      unit: "°C"
+      physical_range: [0, 1200]
+      warn_threshold: 950
+      critical_threshold: 1050
+      bad_direction: high

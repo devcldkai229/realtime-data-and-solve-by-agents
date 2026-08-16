@@ -1,0 +1,37 @@
+:root {
+  --bg: #0b1220;
+  --panel: #121a2b;
+  --text: #e8eefc;
+  --muted: #8ea0c2;
+  --accent: #3d8bfd;
+  --warn: #e6b450;
+  --crit: #e85d5d;
+  --ok: #3ecf8e;
+}
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: "Segoe UI", sans-serif; }
+nav { display: flex; gap: 1rem; padding: 0.75rem 1.25rem; background: #0a101c; border-bottom: 1px solid #243049; }
+nav a { color: var(--muted); text-decoration: none; }
+nav a.active { color: var(--text); font-weight: 600; }
+.page { padding: 1rem 1.25rem; display: grid; gap: 1rem; }
+.grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 1rem; }
+.panel { background: var(--panel); border: 1px solid #243049; border-radius: 10px; padding: 0.9rem; }
+h1, h2, h3 { margin: 0 0 0.6rem; font-size: 1.05rem; }
+.cards { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+.card { min-width: 140px; padding: 0.6rem 0.8rem; border-radius: 8px; background: #182238; }
+.card.warn { outline: 1px solid var(--warn); }
+.card.crit { outline: 1px solid var(--crit); }
+.card.fresh { outline: 1px solid var(--ok); }
+.card.aging { outline: 1px solid var(--warn); }
+.card.stale { outline: 1px solid var(--crit); }
+.card.highlight { transform: scale(1.04); box-shadow: 0 0 0 1px var(--accent); }
+.card.dim { opacity: 0.4; }
+.control-room input { background: #182238; color: var(--text); border: 1px solid #243049; border-radius: 6px; margin-right: 0.5rem; }
+a { color: var(--accent); }
+.muted { color: var(--muted); font-size: 0.85rem; }
+.map { height: 360px; border-radius: 8px; overflow: hidden; }
+.trace { font-family: ui-monospace, Consolas, monospace; font-size: 0.82rem; line-height: 1.45; white-space: pre-wrap; }
+button { background: var(--accent); color: white; border: 0; border-radius: 6px; padding: 0.35rem 0.7rem; margin-right: 0.4rem; cursor: pointer; }
+button.ghost { background: #2a3650; }
+table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+td, th { text-align: left; padding: 0.35rem 0.4rem; border-bottom: 1px solid #243049; }

@@ -1,0 +1,15 @@
+entity_id:
+  from: "$.meta.machine_id"
+event_time:
+  from: "$.payload.time"
+  format: auto
+seq:
+  from: "$.payload.seq"
+site:
+  from: "$.meta.site"
+signals:
+  temp_c:
+    from: "$.payload.signals.temp_c"
+  humidity:
+    from: "$.payload.signals.humidity"
+raw_extra: "*"

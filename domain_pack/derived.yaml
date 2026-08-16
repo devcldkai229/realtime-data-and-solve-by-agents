@@ -1,0 +1,96 @@
+# Track C factory derived metrics. Each entry: sanity_range + >= 2 test_cases.
+
+vib_rms_1m:
+  device: MOTOR_01
+  requires: [vibration]
+  expr: "rms(vibration, window='1m')"
+  unit: "mm/s"
+  sanity_range: [0, 50]
+  iso_zones: {A: 1.4, B: 2.8, C: 4.5}
+  test_cases:
+    - {in: {vibration: [3.0, 4.0]}, out: 3.53553390593, tol: 0.01}
+    - {in: {vibration: [0.0, 0.0]}, out: 0.0, tol: 0.001}
+
+gas_rate_of_rise:
+  device: GAS_01
+  requires: [gas]
+  expr: "slope(gas, window='5m', dt=dt) * 60"
+  unit: "ppm/min"
+  sanity_range: [-100, 500]
+  thresholds: {watch: 2, warn: 5, critical: 10}
+  test_cases:
+    - {in: {gas: [10, 15, 20, 25, 30], dt: 60}, out: 5.0, tol: 0.1}
+    - {in: {gas: [10, 10, 10], dt: 60}, out: 0.0, tol: 0.1}
+
+motor_specific_current:
+  device: MOTOR_01
+  requires: [MOTOR_01.current, CONVEYOR_01.load]
+  expr: "ratio(MOTOR_01.current, CONVEYOR_01.load)"
+  unit: "A/kg"
+  sanity_range: [0, 1]
+  trend_window: "2h"
+  alert_on: "trend_pct > 15"
+  description_vi: "Dòng điện trên mỗi kg tải. Tăng dần = ma sát cơ khí tăng."
+  test_cases:
+    - {in: {"MOTOR_01.current": 18.0, "CONVEYOR_01.load": 200.0}, out: 0.09, tol: 0.001}
+    - {in: {"MOTOR_01.current": 9.0, "CONVEYOR_01.load": 180.0}, out: 0.05, tol: 0.001}
+
+apparent_power_kva:
+  device: LINE_01
+  requires: [voltage, current]
+  expr: "voltage * current / 1000.0"
+  unit: "kVA"
+  sanity_range: [0, 200]
+  test_cases:
+    - {in: {voltage: 380.0, current: 50.0}, out: 19.0, tol: 0.01}
+    - {in: {voltage: 400.0, current: 25.0}, out: 10.0, tol: 0.01}
+
+throughput_kg_per_min:
+  device: CONVEYOR_01
+  requires: [speed, load]
+  expr: "speed * load"
+  unit: "kg·m/s"
+  sanity_range: [0, 2000]
+  test_cases:
+    - {in: {speed: 1.0, load: 200.0}, out: 200.0, tol: 0.01}
+    - {in: {speed: 0.8, load: 100.0}, out: 80.0, tol: 0.01}
+
+dP_dt_bar_per_min:
+  device: PRESS_01
+  requires: [pressure]
+  expr: "slope(pressure, window='5m', dt=dt) * 60"
+  unit: "bar/min"
+  sanity_range: [-50, 50]
+  test_cases:
+    - {in: {pressure: [4.0, 5.0, 6.0], dt: 60}, out: 1.0, tol: 0.05}
+    - {in: {pressure: [8.0, 8.0, 8.0], dt: 60}, out: 0.0, tol: 0.05}
+
+temp_ramp_rate:
+  device: PROBE_01
+  requires: [temperature]
+  expr: "slope(temperature, window='5m', dt=dt) * 60"
+  unit: "°C/min"
+  sanity_range: [-200, 200]
+  test_cases:
+    - {in: {temperature: [600.0, 630.0, 660.0], dt: 60}, out: 30.0, tol: 0.2}
+    - {in: {temperature: [800.0, 800.0], dt: 60}, out: 0.0, tol: 0.1}
+
+furnace_coherence:
+  device: PRESS_01
+  requires: [PRESS_01.pressure, PROBE_01.temperature]
+  expr: "correlation(PRESS_01.pressure, PROBE_01.temperature)"
+  unit: "1"
+  sanity_range: [-1, 1]
+  test_cases:
+    - {in: {"PRESS_01.pressure": [1.0, 2.0, 3.0], "PROBE_01.temperature": [10.0, 20.0, 30.0]}, out: 1.0, tol: 0.01}
+    - {in: {"PRESS_01.pressure": [1.0, 1.0, 1.0], "PROBE_01.temperature": [10.0, 20.0, 30.0]}, out: 0.0, tol: 0.01}
+
+line_motor_current_gap:
+  device: LINE_01
+  requires: [LINE_01.current, MOTOR_01.current]
+  expr: "LINE_01.current - MOTOR_01.current"
+  unit: "A"
+  sanity_range: [-50, 200]
+  test_cases:
+    - {in: {"LINE_01.current": 50.0, "MOTOR_01.current": 18.0}, out: 32.0, tol: 0.01}
+    - {in: {"LINE_01.current": 18.0, "MOTOR_01.current": 18.0}, out: 0.0, tol: 0.01}

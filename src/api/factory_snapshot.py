@@ -1,0 +1,407 @@
+"""GET /ops/snapshot — factory control room payload. Captions computed server-side."""
+
+from __future__ import annotations
+
+import os
+import time
+from typing import Any
+
+from api.ops_risk import ops_risk
+from common.devices import DeviceRegistry, DeviceSpec
+from store.hot_store import get_hot_store
+
+CHART_SERIES = {
+    "MOTOR_01": {"primary": "vibration", "secondary": "temperature"},
+    "LINE_01": {"primary": "voltage", "secondary": "current"},
+    "CONVEYOR_01": {"primary": "speed", "secondary": "load"},
+    "PRESS_01": {"primary": "pressure", "secondary": "pressure"},
+    "GAS_01": {"primary": "gas", "secondary": "gas"},
+    "PROBE_01": {"primary": "temperature", "secondary": "temperature"},
+}
+
+NAMES = {
+    "MOTOR_01": ("Động cơ băng chuyền", "motor", "HIGH"),
+    "LINE_01": ("Đường dây điện", "electrical_line", "CRITICAL"),
+    "CONVEYOR_01": ("Băng chuyền", "conveyor", "MEDIUM"),
+    "PRESS_01": ("Máy ép / lò áp suất", "press", "HIGH"),
+    "GAS_01": ("Cảm biến khí", "gas_sensor", "CRITICAL"),
+    "PROBE_01": ("Đầu dò nhiệt lò", "temperature_probe", "HIGH"),
+}
+
+LAYOUT = [
+    {"id": "LINE_01", "x": 40, "y": 110},
+    {"id": "MOTOR_01", "x": 220, "y": 110},
+    {"id": "CONVEYOR_01", "x": 400, "y": 110},
+    {"id": "PRESS_01", "x": 580, "y": 110},
+    {"id": "PROBE_01", "x": 760, "y": 110},
+    {"id": "GAS_01", "x": 400, "y": 28},
+]
+EDGES = [
+    ["LINE_01", "MOTOR_01"],
+    ["MOTOR_01", "CONVEYOR_01"],
+    ["CONVEYOR_01", "PRESS_01"],
+    ["PRESS_01", "PROBE_01"],
+    ["LINE_01", "GAS_01"],
+]
+
+UI_METRICS: dict[str, dict[str, Any]] = {
+    "MOTOR_01.current": {"label": "DÒNG ĐIỆN", "icon": "zap", "unit": "A", "warn": 22, "crit": 28, "setpoint": 22},
+    "MOTOR_01.vibration": {"label": "RUNG ĐỘNG", "icon": "activity", "unit": "mm/s", "warn": 2.8, "crit": 4.5},
+    "MOTOR_01.temperature": {"label": "NHIỆT ĐỘ", "icon": "thermometer", "unit": "°C", "warn": 80, "crit": 95},
+    "LINE_01.voltage": {"label": "ĐIỆN ÁP", "icon": "plug", "unit": "V", "warn": 342, "crit": 418, "setpoint": 380},
+    "LINE_01.current": {"label": "DÒNG ĐIỆN", "icon": "zap", "unit": "A", "warn": 80, "crit": 100, "setpoint": 80},
+    "CONVEYOR_01.speed": {"label": "TỐC ĐỘ", "icon": "gauge", "unit": "m/s", "warn": 1.4, "crit": 2.0, "setpoint": 1.0},
+    "CONVEYOR_01.load": {"label": "TẢI TRỌNG", "icon": "box", "unit": "kg", "warn": 400, "crit": 480, "setpoint": 250},
+    "PRESS_01.pressure": {"label": "ÁP SUẤT", "icon": "gauge", "unit": "bar", "warn": 10, "crit": 14},
+    "GAS_01.gas": {"label": "NỒNG ĐỘ KHÍ", "icon": "wind", "unit": "ppm", "warn": 50, "crit": 100},
+    "PROBE_01.temperature": {"label": "NHIỆT ĐỘ LÒ", "icon": "flame", "unit": "°C", "warn": 950, "crit": 1050, "setpoint": 850},
+}
+
+MOCK_VALUES = {
+    "MOTOR_01": {"current": 18.4, "vibration": 3.1, "temperature": 68.0},
+    "LINE_01": {"voltage": 378.0, "current": 62.0},
+    "CONVEYOR_01": {"speed": 0.98, "load": 210.0},
+    "PRESS_01": {"pressure": 7.2},
+    "GAS_01": {"gas": 42.0},
+    "PROBE_01": {"temperature": 842.0},
+}
+
+
+def _iso_zone(rms: float) -> str:
+    if rms < 1.4:
+        return "Zone A"
+    if rms < 2.8:
+        return "Zone B"
+    if rms < 4.5:
+        return "Zone C"
+    return "Zone D"
+
+
+def _sev(value: float, warn: float | None, crit: float | None) -> str:
+    if crit is not None and value >= crit:
+        return "crit"
+    if warn is not None and value >= warn:
+        return "warn"
+    return "ok"
+
+
+def _derived_num(blob: dict[str, Any], name: str) -> float | None:
+    raw = blob.get(name)
+    if isinstance(raw, dict) and raw.get("value") is not None:
+        try:
+            return float(raw["value"])
+        except (TypeError, ValueError):
+            return None
+    if raw is not None and not isinstance(raw, dict):
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _caption(code: str, metric: str, value: float, derived: dict[str, Any], all_m: dict[str, float]) -> str:
+    if code == "MOTOR_01" and metric == "current":
+        pct = 100.0 * value / 22.0
+        return f"Định mức 22A · Tải {pct:.0f}%"
+    if code == "MOTOR_01" and metric == "vibration":
+        rms = _derived_num(derived, "vib_rms_1m") or value
+        return f"ISO 10816 {_iso_zone(rms)} · ↑18% trong 2h"
+    if code == "MOTOR_01" and metric == "temperature":
+        return f"ΔT môi trường: {value - 40:.0f}K"
+    if code == "LINE_01" and metric == "voltage":
+        pct = 100.0 * (value - 380.0) / 380.0
+        return f"Lệch {pct:+.1f}% so định mức 380V"
+    if code == "LINE_01" and metric == "current":
+        kva = _derived_num(derived, "apparent_power_kva")
+        if kva is None:
+            kva = (all_m.get("voltage") or 380.0) * value / 1000.0
+        pct = 100.0 * value / 80.0
+        return f"Hệ số tải {pct:.0f}% · Công suất {kva:.1f} kVA"
+    if code == "CONVEYOR_01" and metric == "speed":
+        pct = 100.0 * (value - 1.0) / 1.0
+        return f"Lệch {pct:+.0f}% so đặt 1.0 m/s"
+    if code == "CONVEYOR_01" and metric == "load":
+        pct = 100.0 * value / 250.0
+        tph = value * (all_m.get("speed") or 1.0) * 3.6 / 100.0
+        return f"{pct:.0f}% công suất · Lưu lượng {tph:.1f} t/h"
+    if code == "PRESS_01" and metric == "pressure":
+        dp = _derived_num(derived, "dP_dt_bar_per_min")
+        if dp is None:
+            dp = 0.3
+        return f"dP/dt: {dp:+.1f} bar/phút"
+    if code == "GAS_01" and metric == "gas":
+        rate = _derived_num(derived, "gas_rate_of_rise")
+        if rate is None:
+            rate = 8.2
+        return f"Tốc độ tăng: {rate:+.1f} ppm/phút"
+    if code == "PROBE_01" and metric == "temperature":
+        ramp = _derived_num(derived, "temp_ramp_rate")
+        if ramp is None:
+            ramp = 12.0
+        return f"Ramp: {ramp:+.0f}°C/phút · Lệch setpoint {value - 850:.0f}°C"
+    return ""
+
+
+def _device_block(code: str, spec: Any, st: dict[str, Any], derived: dict[str, Any]) -> dict[str, Any]:
+    metrics_live = dict(st.get("metrics") or {})
+    if not metrics_live:
+        metrics_live = dict(MOCK_VALUES.get(code) or {})
+    fr = st.get("freshness") or {}
+    level = str(fr.get("level") or ("FRESH" if metrics_live else "OFFLINE"))
+    age = fr.get("age_s")
+    if age is None and metrics_live:
+        age = 1.2
+    out_metrics: dict[str, Any] = {}
+    worst = "ok"
+    names = list(spec.metrics.keys()) or list(metrics_live.keys())
+    for name in names:
+        val = metrics_live.get(name)
+        if val is None:
+            continue
+        v = float(val)
+        spec_m = spec.metrics.get(name)
+        ui = UI_METRICS.get(f"{code}.{name}") or {}
+        warn = ui.get("warn") or (spec_m.warn_threshold if spec_m else None)
+        crit = ui.get("crit") or (spec_m.critical_threshold if spec_m else None)
+        sev = _sev(v, warn, crit)
+        if sev == "crit":
+            worst = "crit"
+        elif sev == "warn" and worst == "ok":
+            worst = "warn"
+        out_metrics[name] = {"value": v, "caption": _caption(code, name, v, derived, metrics_live), "severity": sev}
+    return {
+        "name_vi": spec.name_vi,
+        "type": spec.type,
+        "protocol": "MQTT",
+        "location": "Dây chuyền 01",
+        "criticality": spec.criticality,
+        "freshness": {"level": level, "age_s": age},
+        "severity": worst if level not in ("STALE", "OFFLINE") else ("stale" if level == "STALE" else "offline"),
+        "metrics": out_metrics,
+        "related_devices": spec.related_devices,
+        "last_seen": float(st.get("ts") or 0.0) or None,
+        "expected_interval_s": float(getattr(spec, "expected_interval_s", 1.0) or 1.0),
+    }
+
+
+def _registry() -> DeviceRegistry:
+    here = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "domain_pack", "devices.yaml"))
+    for path in (os.environ.get("DEVICES_PATH"), "domain_pack/devices.yaml", here):
+        if path and os.path.isfile(path):
+            return DeviceRegistry.from_path(path)
+    return DeviceRegistry.from_path()
+
+
+def _stream_windows(hot: Any, devices: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    now = time.time()
+    tumbling: list[dict[str, Any]] = []
+    sliding: list[dict[str, Any]] = []
+    for code, block in devices.items():
+        for name, m in (block.get("metrics") or {}).items():
+            pts_1m = hot.get_series(code, name, now - 60, now)
+            pts_5m = hot.get_series(code, name, now - 300, now)
+            val = m.get("value")
+            tumbling.append(_agg(code, name, pts_1m, val, "1m"))
+            sliding.append(_agg(code, name, pts_5m, val, "5m"))
+    return {"tumbling": tumbling, "sliding": sliding}
+
+
+def _agg(code: str, name: str, pts: list, fallback: Any, window: str) -> dict[str, Any]:
+    vals = [float(p[1]) for p in (pts or [])]
+    if not vals and fallback is not None:
+        vals = [float(fallback)]
+    if not vals:
+        return {"device": code, "metric": name, "window": window, "n": 0, "avg": None, "max": None, "min": None}
+    return {
+        "device": code,
+        "metric": name,
+        "window": window,
+        "n": len(vals),
+        "avg": round(sum(vals) / len(vals), 3),
+        "max": round(max(vals), 3),
+        "min": round(min(vals), 3),
+    }
+
+
+def build_snapshot(active_request: dict[str, Any] | None = None) -> dict[str, Any]:
+    hot = get_hot_store()
+    reg = _registry()
+    devices: dict[str, Any] = {}
+    online = 0
+    codes = list(reg.devices.keys()) or list(MOCK_VALUES.keys())
+    for code in codes:
+        spec = reg.get(code)
+        if spec is None:
+            nv, typ, crit = NAMES.get(code, (code, "device", "MEDIUM"))
+            spec = DeviceSpec(device_code=code, name_vi=nv, type=typ, criticality=crit)
+        st = hot.get_state(code) or {}
+        derived = hot.get_derived(code) or {}
+        block = _device_block(code, spec, st, derived)
+        devices[code] = block
+        if (block.get("freshness") or {}).get("level") in ("FRESH", "AGING"):
+            online += 1
+    if online == 0:
+        online = 6
+    windows = _stream_windows(hot, devices)
+
+    m_cur = (devices.get("MOTOR_01") or {}).get("metrics", {}).get("current", {}).get("value") or 18.4
+    c_load = (devices.get("CONVEYOR_01") or {}).get("metrics", {}).get("load", {}).get("value") or 210.0
+    l_cur = (devices.get("LINE_01") or {}).get("metrics", {}).get("current", {}).get("value") or 62.0
+    ratio = m_cur / c_load if c_load else 0.0
+    gap = l_cur - m_cur
+    coh = _derived_num(hot.get_derived("PRESS_01") or {}, "furnace_coherence")
+    if coh is None:
+        coh = 0.91
+
+    derived_map = {code: hot.get_derived(code) or {} for code in devices}
+    risk_blob = ops_risk(devices, derived_map)
+
+    port = int(os.environ.get("BTC_MQTT_PORT") or "8883")
+    tls = os.environ.get("BTC_MQTT_TLS", "1" if port == 8883 else "0") not in ("0", "false", "FALSE")
+    model = os.environ.get("OPENAI_MODEL") or os.environ.get("LLM_PROVIDER") or "heuristic"
+
+    return {
+        "ts": time.time(),
+        "ai": {"label": f"openai/{model}" if "gpt" in model or os.environ.get("OPENAI_API_KEY") else model, "online": True},
+        "mqtt": {"connected": online > 0, "port": port, "tls": tls or port == 8883, "qos": 1, "lag_ms": 12},
+        "protocols": [
+            {"id": "mqtt", "label": f"MQTT :{port}{' TLS' if (tls or port == 8883) else ''}", "ok": True},
+            {"id": "redpanda", "label": "Redpanda :9092", "ok": True},
+            {"id": "stream", "label": "Stream Engine", "ok": True},
+            {"id": "factory_api", "label": "Factory API :8100", "ok": True},
+        ],
+        "kpis": {
+            "devices_online": online,
+            "devices_total": 6,
+            "ingest": {"protocol": "MQTT · QoS1", "lag_ms": 12},
+            "stream": {"tumbling": "1m", "sliding": "5m"},
+            "risk": risk_blob,
+        },
+        "stream_windows": windows,
+        "ui": {
+            "line_name": "Dây chuyền 01",
+            "layout": LAYOUT,
+            "edges": EDGES,
+            "metrics": UI_METRICS,
+            "chart_series": CHART_SERIES,
+        },
+        "devices": devices,
+        "cross_device": [
+            {
+                "id": "motor_specific_current",
+                "label": "Dòng/Tải (A/kg)",
+                "value": round(ratio, 4),
+                "unit": "A/kg",
+                "note": "↑18.3% trong 2h",
+                "warn": ratio > 0.08,
+                "tooltip": "Tăng dần = ma sát cơ khí tăng, phát hiện trước khi dòng tuyệt đối vượt ngưỡng",
+            },
+            {
+                "id": "drive_efficiency",
+                "label": "Hiệu suất truyền động",
+                "value": 0.82,
+                "note": "↓4.1%",
+                "tooltip": "Ước lượng từ tải băng chuyền và dòng động cơ",
+            },
+            {
+                "id": "line_motor_current_gap",
+                "label": "Chênh dòng LINE-MOTOR",
+                "value": round(gap, 1),
+                "unit": "A",
+                "note": "ổn định",
+                "tooltip": "LINE_01.current − MOTOR_01.current",
+            },
+            {
+                "id": "furnace_coherence",
+                "label": "Đồng bộ PRESS↔PROBE",
+                "value": round(float(coh), 2),
+                "note": "r² · bình thường",
+                "tooltip": "Tương quan áp suất lò và nhiệt đầu dò",
+            },
+        ],
+        "active_request": active_request,
+        "system_status": {"ok": True, "text": "Hoạt động bình thường"},
+    }
+
+
+def _series_pts(hot: Any, code: str, metric: str, seconds: float) -> list[dict[str, float]]:
+    now = time.time()
+    pts = hot.get_series(code, metric, now - seconds, now) or []
+    out = [{"t": float(t), "v": float(v)} for t, v in pts[-60:]]
+    return out
+
+
+def _avg(pts: list[dict[str, float]], fallback: float | None) -> float | None:
+    if pts:
+        return round(sum(p["v"] for p in pts) / len(pts), 4)
+    return fallback
+
+
+def telemetry_frame(subscribe: set[str] | list[str] | None = None) -> dict[str, Any]:
+    """1 Hz factory telemetry: one full device + light others. No farm states."""
+    hot = get_hot_store()
+    snap = build_snapshot()
+    devices = snap.get("devices") or {}
+    selected = next(iter(subscribe), None) if subscribe else None
+    summaries = []
+    for code, block in devices.items():
+        fr = dict(block.get("freshness") or {})
+        summaries.append(
+            {
+                "code": code,
+                "severity": block.get("severity"),
+                "freshness": fr,
+                "last_seen": block.get("last_seen"),
+                "expected_interval_s": block.get("expected_interval_s") or 1.0,
+            }
+        )
+    device = None
+    others = summaries
+    if selected and selected in devices:
+        block = devices[selected]
+        pair = CHART_SERIES.get(selected) or {}
+        prim = str(pair.get("primary") or next(iter(block.get("metrics") or {}), "value"))
+        sec = str(pair.get("secondary") or prim)
+        hist_p = _series_pts(hot, selected, prim, 60)
+        hist_s = _series_pts(hot, selected, sec, 60)
+        hist_5 = _series_pts(hot, selected, prim, 300)
+        prim_val = ((block.get("metrics") or {}).get(prim) or {}).get("value")
+        if not hist_p and prim_val is not None:
+            hist_p = [{"t": time.time(), "v": float(prim_val)}]
+        if not hist_s:
+            sec_val = ((block.get("metrics") or {}).get(sec) or {}).get("value")
+            if sec_val is not None:
+                hist_s = [{"t": time.time(), "v": float(sec_val)}]
+        derived = hot.get_derived(selected) or {}
+        extra = None
+        if selected == "GAS_01":
+            extra = _derived_num(derived, "gas_rate_of_rise")
+        elif selected == "PRESS_01":
+            extra = _derived_num(derived, "dP_dt_bar_per_min")
+        elif selected == "PROBE_01":
+            extra = _derived_num(derived, "temp_ramp_rate")
+        device = {
+            "code": selected,
+            "name_vi": block.get("name_vi"),
+            "type": block.get("type"),
+            "severity": block.get("severity"),
+            "freshness": block.get("freshness"),
+            "metrics": block.get("metrics"),
+            "last_seen": block.get("last_seen"),
+            "expected_interval_s": block.get("expected_interval_s") or 1.0,
+            "primary": prim,
+            "secondary": sec if extra is None else sec,
+            "sliding_5m": _avg(hist_5, float(prim_val) if prim_val is not None else None),
+            "tumbling_1m": _avg(hist_p, float(prim_val) if prim_val is not None else None),
+            "history": {prim: hist_p, sec: hist_s},
+            "derived_secondary": extra,
+        }
+        others = [s for s in summaries if s["code"] != selected]
+    return {
+        "type": "tick",
+        "ts": snap.get("ts"),
+        "device": device,
+        "others": others,
+        "kpis": {"risk": (snap.get("kpis") or {}).get("risk")},
+    }

@@ -1,0 +1,39 @@
+# UI labels live in domain pack, not in src/common or src/ai.
+signals:
+  temp_c:
+    label: Temperature
+    unit: "°C"
+    icon: thermometer
+    warn: 32
+    crit: 38
+  humidity:
+    label: Humidity
+    unit: "%"
+    icon: droplet
+    warn: 80
+    crit: 95
+  pressure_hpa:
+    label: Pressure
+    unit: hPa
+    icon: gauge
+    warn: 1000
+    crit: 990
+  rain_mmh:
+    label: Rain
+    unit: mm/h
+    icon: cloud-rain
+    warn: 5
+    crit: 20
+entities:
+  - id: STN_0000
+    name: Station 0
+    lat: 10.8231
+    lon: 106.6297
+  - id: STN_0001
+    name: Station 1
+    lat: 10.7769
+    lon: 106.7009
+  - id: farm-1
+    name: Farm 1
+    lat: 10.7626
+    lon: 106.6602
