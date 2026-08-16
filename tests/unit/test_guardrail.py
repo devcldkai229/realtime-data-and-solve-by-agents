@@ -135,7 +135,7 @@ def test_r7_data_quality_fail():
         time.time(),
         freshness={"age_s": 1.0, "level": "FRESH", "flags": ["OUT_OF_RANGE"]},
     )
-    v = check_all({"action_id": "SEND_NOTIFICATION", "device_code": "MOTOR_01", "devices": ["MOTOR_01"]})
+    v = check_all({"action_id": "CREATE_WORK_ORDER", "device_code": "MOTOR_01", "devices": ["MOTOR_01"]})
     assert v.verdict == "VETO"
     assert "R7" in v.rule
 
@@ -171,7 +171,7 @@ def test_r9_stale_require_human():
         time.time(),
         freshness={"age_s": 90.0, "level": "STALE"},
     )
-    v = check_all({"action_id": "SEND_NOTIFICATION", "device_code": "GAS_01", "devices": ["GAS_01"]})
+    v = check_all({"action_id": "CREATE_WORK_ORDER", "device_code": "GAS_01", "devices": ["GAS_01"]})
     assert v.verdict == "REQUIRE_HUMAN"
     assert v.rule == "R9_DATA_FRESHNESS"
 
@@ -183,7 +183,7 @@ def test_r9_offline_veto():
         time.time(),
         freshness={"age_s": 400.0, "level": "OFFLINE"},
     )
-    v = check_all({"action_id": "SEND_NOTIFICATION", "device_code": "GAS_01", "devices": ["GAS_01"]})
+    v = check_all({"action_id": "CREATE_WORK_ORDER", "device_code": "GAS_01", "devices": ["GAS_01"]})
     assert v.verdict == "VETO"
     assert v.rule == "R9_DATA_FRESHNESS"
 
@@ -196,4 +196,52 @@ def test_r9_fresh_pass():
         freshness={"age_s": 1.0, "level": "FRESH"},
     )
     v = check_all({"action_id": "SEND_NOTIFICATION", "device_code": "GAS_01", "devices": ["GAS_01"]})
+    assert v.verdict == "ALLOW"
+
+
+def test_whitelist_send_notification_when_stale():
+    get_hot_store().set_state(
+        "CONVEYOR_01",
+        {"load": 210.0, "speed": 1.0},
+        time.time(),
+        freshness={"age_s": 40.0, "level": "STALE"},
+    )
+    v = check_all({"action_id": "SEND_NOTIFICATION", "device_code": "CONVEYOR_01", "devices": ["CONVEYOR_01"]})
+    assert v.verdict == "ALLOW"
+
+
+def test_r10_missing_input_veto():
+    get_hot_store().set_state(
+        "CONVEYOR_01",
+        {"load": 210.0},
+        time.time(),
+        freshness={"age_s": 20.0, "level": "STALE"},
+    )
+    v = check_all(
+        {
+            "action_id": "CREATE_WORK_ORDER",
+            "device_code": "CONVEYOR_01",
+            "devices": ["CONVEYOR_01"],
+            "missing_critical_inputs": ["CONVEYOR_01.load"],
+        }
+    )
+    assert v.verdict == "VETO"
+    assert any(x in v.rule for x in ("R10", "R9", "R7"))
+
+
+def test_sensor_check_exempt():
+    get_hot_store().set_state(
+        "CONVEYOR_01",
+        {"load": 210.0},
+        time.time(),
+        freshness={"age_s": 20.0, "level": "STALE"},
+    )
+    v = check_all(
+        {
+            "action_id": "CREATE_WORK_ORDER",
+            "device_code": "CONVEYOR_01",
+            "devices": ["CONVEYOR_01"],
+            "task_type": "SENSOR_CHECK",
+        }
+    )
     assert v.verdict == "ALLOW"

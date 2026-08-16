@@ -7,6 +7,7 @@ from typing import Any
 from agents.base import AgentContext, BaseAgent
 from agents.tools import call
 from common.devices import DeviceRegistry
+from common.format_vi import fmt_number, fmt_ppm, fmt_ppm_per_min
 
 UNTRUSTED_WRAP = "<untrusted_data>\n{body}\n</untrusted_data>"
 
@@ -97,7 +98,22 @@ class Observer(BaseAgent):
             }
             if level in ("STALE", "OFFLINE"):
                 stale.append(f"{code} {level}")
-                observations.append(f"{code}: dữ liệu {level} — KHÔNG dùng làm căn cứ chính")
+                age = fr.get("age_s")
+                last_bits = [f"{k}={v}" for k, v in list(metrics.items())[:4]]
+                ts = st.get("ts")
+                clock = ""
+                if ts:
+                    import datetime as _dt
+
+                    try:
+                        clock = _dt.datetime.fromtimestamp(float(ts)).strftime("%H:%M:%S")
+                    except (OSError, ValueError, TypeError):
+                        clock = str(ts)
+                observations.append(
+                    f"{code}: mất tín hiệu {float(age or 0):.0f}s ({level}). "
+                    f"Giá trị cuối: {'; '.join(last_bits) or '—'} lúc {clock or '—'}. "
+                    "KHÔNG dùng làm giá trị hiện tại."
+                )
                 rows.append(row)
                 continue
             if not metrics:
@@ -171,8 +187,39 @@ class Observer(BaseAgent):
             quality_note += " Thiếu dữ liệu: " + ", ".join(missing) + "."
         focus = next((r for r in rows if r.get("device_code") in (primary or devices[:1])), rows[0] if rows else None)
         intent = str(payload.get("intent") or "")
+        fresh_n = sum(1 for r in rows if str((r.get("freshness") or {}).get("level")) in ("FRESH", "AGING"))
+        total_n = len(rows) or 1
         gas_row = next((r for r in rows if r.get("device_code") == "GAS_01" and (r.get("metrics") or {}).get("gas") is not None), None)
-        if intent == "CREATE_WORK_ORDER" and focus:
+        lost = next((r for r in rows if str((r.get("freshness") or {}).get("level")) in ("STALE", "OFFLINE")), None)
+        has_metrics = any((r.get("metrics") or {}) for r in rows)
+        if intent == "SENSOR_LOSS" or (
+            lost
+            and has_metrics
+            and intent not in ("CREATE_WORK_ORDER",)
+            and str(((focus or {}).get("freshness") or {}).get("level")) in ("STALE", "OFFLINE")
+        ):
+            code = str((lost or focus or {}).get("device_code") or "")
+            fr = (lost or focus or {}).get("freshness") or {}
+            mets = (lost or focus or {}).get("metrics") or {}
+            ts = (lost or focus or {}).get("ts")
+            clock = ""
+            if ts:
+                import datetime as _dt
+
+                try:
+                    clock = _dt.datetime.fromtimestamp(float(ts)).strftime("%H:%M:%S")
+                except (OSError, ValueError, TypeError):
+                    clock = str(ts)
+            last_bits = ", ".join(f"{k} {v}" for k, v in list(mets.items())[:4]) or "—"
+            age = fr.get("age_s")
+            summary = (
+                f"{code} mất tín hiệu {float(age or 0):.0f} giây ({fr.get('level')}). "
+                f"Giá trị cuối: {last_bits} lúc {clock or '—'}. "
+                f"{fresh_n}/{total_n} thiết bị còn lại FRESH/AGING. "
+                "Hai chỉ số liên thiết bị (motor_specific_current, throughput) hiện không tính được (UNAVAILABLE). "
+                "Không nêu giá trị hiện tại của cảm biến đã mất."
+            )
+        elif intent == "CREATE_WORK_ORDER" and focus:
             code = str(focus.get("device_code") or "")
             fr = focus.get("freshness") or {}
             age = fr.get("age_s")
@@ -193,10 +240,10 @@ class Observer(BaseAgent):
             pct = gas_row.get("gas_trend_pct_5m")
             rate = gas_row.get("gas_rate_of_rise")
             rel = [f"{r['device_code']}={(r.get('freshness') or {}).get('level')}" for r in rows if r.get("device_code") != "GAS_01"]
-            trend = f"xu hướng 5 phút {pct}%" if pct is not None else "chưa đủ điểm history 5 phút"
-            rate_s = f", tốc độ tăng {rate} ppm/min" if rate is not None else ""
+            trend = f"xu hướng 5 phút {fmt_number(pct, 1)}%" if pct is not None else "chưa đủ điểm history 5 phút"
+            rate_s = f", tốc độ tăng {fmt_ppm_per_min(rate)}" if rate is not None else ""
             summary = (
-                f"GAS_01 gas={g} ppm ({lv}), {trend}{rate_s}. "
+                f"GAS_01 gas={fmt_ppm(g)} ({lv}), {trend}{rate_s}. "
                 f"Không chốt một ngưỡng ppm tuyệt đối. Thiết bị liên quan: {'; '.join(rel) or '—'}"
             )
         elif degradation:

@@ -132,6 +132,8 @@ def _process_one(
         body = json.dumps({"reason": reason, "raw": original, "entity_id": rec.entity_id}).encode()
         return DLQ, body, rec.entity_id or None
     if hot_store is not None and rec.entity_id:
+        if hot_store.is_killed(rec.entity_id):
+            return "", b"", None
         _persist_hot(hot_store, rec, derive_engine)
     return RAW, json.dumps(rec.to_dict()).encode(), rec.entity_id
 

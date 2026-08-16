@@ -25,7 +25,7 @@ if os.path.isfile(_env_path):
                 if key and key not in os.environ:
                     os.environ[key] = val
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
@@ -567,6 +567,47 @@ def _trace_payload(rec: dict[str, Any]) -> dict[str, Any]:
 @app.get("/evidence/{ref:path}")
 def evidence_ref(ref: str) -> dict[str, Any]:
     return get_evidence(unquote(ref))
+
+
+@app.post("/demo/kill-sensor")
+async def demo_kill_sensor(request: Request) -> dict[str, Any]:
+    from store.hot_store import get_hot_store
+
+    payload: dict[str, Any] = {}
+    try:
+        raw = await request.json()
+        if isinstance(raw, dict):
+            payload = raw
+    except Exception:
+        payload = {}
+    code = str(payload.get("device_code") or payload.get("device") or "CONVEYOR_01").upper()
+    action = str(payload.get("action") or "kill").lower()
+    hot = get_hot_store()
+    try:
+        if action in ("revive", "unkill", "restore"):
+            out = hot.revive_sensor(code)
+        else:
+            out = hot.kill_sensor(code)
+        st = hot.get_state(code) or {}
+    except Exception as e:
+        log.exception("kill-sensor failed")
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    return {
+        "ok": True,
+        **out,
+        "killed_sensors": hot.killed_sensors(),
+        "freshness": st.get("freshness") or {},
+        "last_metrics": st.get("metrics") or {},
+        "last_ts": st.get("ts"),
+    }
+
+
+@app.get("/demo/kill-sensor")
+def demo_kill_sensor_status() -> dict[str, Any]:
+    from store.hot_store import get_hot_store
+
+    hot = get_hot_store()
+    return {"ok": True, "killed_sensors": hot.killed_sensors()}
 
 
 @app.post("/demo/chaos")

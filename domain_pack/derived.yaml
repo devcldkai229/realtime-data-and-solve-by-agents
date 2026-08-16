@@ -94,3 +94,14 @@ line_motor_current_gap:
   test_cases:
     - {in: {"LINE_01.current": 50.0, "MOTOR_01.current": 18.0}, out: 32.0, tol: 0.01}
     - {in: {"LINE_01.current": 18.0, "MOTOR_01.current": 18.0}, out: 0.0, tol: 0.01}
+
+motor_efficiency_proxy:
+  device: MOTOR_01
+  requires: [MOTOR_01.current, CONVEYOR_01.load]
+  expr: "ratio(CONVEYOR_01.load, MOTOR_01.current)"
+  unit: "kg/A"
+  sanity_range: [0, 100]
+  description_vi: "Proxy hiệu suất: kg tải trên mỗi ampe. Thiếu load → UNAVAILABLE."
+  test_cases:
+    - {in: {"MOTOR_01.current": 18.0, "CONVEYOR_01.load": 210.0}, out: 11.666666, tol: 0.01}
+    - {in: {"MOTOR_01.current": 10.0, "CONVEYOR_01.load": 200.0}, out: 20.0, tol: 0.01}

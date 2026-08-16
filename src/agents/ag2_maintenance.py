@@ -58,8 +58,12 @@ class Maintenance(BaseAgent):
         if shaky or hot:
             priority = "HIGH"
         electrical = code.startswith("LINE_")
+        sensor_loss = intent == "SENSOR_LOSS" or str((obs_row.get("freshness") or {}).get("level") or "") in ("STALE", "OFFLINE")
         content: list[str] = []
-        if electrical:
+        if sensor_loss:
+            content.append("Chuyển trọng tâm từ thiết bị sang cảm biến: kiểm tra nguồn, cáp, gateway, địa chỉ MQTT")
+            content.append("Không thể đánh giá tình trạng cơ khí băng chuyền khi thiếu dữ liệu tốc độ và tải")
+        elif electrical:
             content.append("Kiểm tra điện áp/dòng LINE, đối chiếu timestamp/freshness")
             content.append("Nếu dữ liệu STALE hoặc Tool timeout: LIST work order trước khi retry, không tạo trùng")
         else:
@@ -69,7 +73,38 @@ class Maintenance(BaseAgent):
                 content.append("Tra mỡ chịu nhiệt, kiểm tra nhiệt stator")
             if not content:
                 content.append("Kiểm tra định kỳ ISO 10816 và đo dòng/nhiệt")
-        if electrical:
+        if sensor_loss:
+            checklist = [
+                {
+                    "step": "Nguồn cảm biến",
+                    "text": "Kiểm tra 24VDC / cầu chì / connector cảm biến tốc độ-tải",
+                    "expected": "Có nguồn; LED gateway nhấp",
+                    "source": "manual sensor",
+                },
+                {
+                    "step": "Cáp và gateway",
+                    "text": "Đường tín hiệu, cổng MQTT, topic mapping",
+                    "expected": "Topic đúng device_code; không kẹt STUCK_AT",
+                    "source": "mapping.yaml",
+                },
+                {
+                    "step": "Hạn chế chẩn đoán cơ khí",
+                    "text": "Không đánh giá vòng bi/băng chuyền khi thiếu speed/load",
+                    "expected": "Ghi UNAVAILABLE, không dùng giá trị cũ",
+                    "source": "AG1 Observer",
+                },
+            ]
+            draft = {
+                "device_code": code,
+                "task_type": "SENSOR_CHECK",
+                "priority": "HIGH",
+                "title": f"Kiểm tra cảm biến {code} (mất tín hiệu)",
+                "description": "; ".join(content),
+                "checklist": checklist,
+                "estimated_duration_min": duration,
+                "required_parts": required,
+            }
+        elif electrical:
             checklist = [
                 {
                     "step": "Đối chiếu freshness LINE_01",
@@ -121,8 +156,13 @@ class Maintenance(BaseAgent):
             },
         ]
         summary = (
-            f"Ưu tiên {priority}. " + "; ".join(content)
-            + (f" (rung={vib}, nhiệt={temp})" if vib is not None or temp is not None else "")
+            f"Ưu tiên HIGH. Kiểm tra cảm biến {code} (nguồn/cáp/gateway/MQTT). "
+            "Không thể đánh giá tình trạng cơ khí khi thiếu tốc độ và tải."
+            if sensor_loss
+            else (
+                f"Ưu tiên {priority}. " + "; ".join(content)
+                + (f" (rung={vib}, nhiệt={temp})" if vib is not None or temp is not None else "")
+            )
         )
         plan = {
             "checklist": checklist,
@@ -132,16 +172,17 @@ class Maintenance(BaseAgent):
             "required_skills": ["thợ điện", "đo rung"],
             "safety_precautions": ["Khóa LOTO trước khi mở nắp gối đỡ", "PPE"],
         }
-        draft = {
-            "device_code": code,
-            "task_type": "INSPECTION",
-            "priority": priority,
-            "title": f"{'Khẩn cấp: ' if priority == 'HIGH' else ''}Kiểm tra {code} trước ca",
-            "description": "; ".join(content),
-            "checklist": checklist,
-            "estimated_duration_min": duration,
-            "required_parts": required,
-        }
+        if not sensor_loss:
+            draft = {
+                "device_code": code,
+                "task_type": "INSPECTION",
+                "priority": priority,
+                "title": f"{'Khẩn cấp: ' if priority == 'HIGH' else ''}Kiểm tra {code} trước ca",
+                "description": "; ".join(content),
+                "checklist": checklist,
+                "estimated_duration_min": duration,
+                "required_parts": required,
+            }
         ai_note = ""
         try:
             llm_out = self.llm(

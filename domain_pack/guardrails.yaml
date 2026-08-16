@@ -32,6 +32,11 @@ irreversible:
   EVACUATE_AREA:
     explanation: "Sơ tán khu vực là hành động không hoàn nguyên dễ dàng"
 
+whitelist_no_fresh_data:
+  - CREATE_INCIDENT
+  - SEND_NOTIFICATION
+  - REQUEST_APPROVAL
+
 physics:
   STOP_PRODUCTION_LINE:
     irreversible: true

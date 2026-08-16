@@ -43,7 +43,7 @@ export default function DeviceDetail({
   if (!d) return <div className="cr-muted" style={{ padding: 12 }}>Chọn thiết bị</div>;
   const keys = Object.keys(d.metrics || {});
   const lv = d.freshness?.level || "";
-  const stale = lv === "STALE" || lv === "OFFLINE";
+  const stale = lv === "STALE" || lv === "OFFLINE" || Boolean(d.killed);
   const age = d.freshness?.age_s;
   const ts = d.last_seen ? new Date(d.last_seen * 1000) : null;
   const spark = (series || []).map((p) => ({ t: p.t, v: p.primary }));
@@ -99,6 +99,7 @@ export default function DeviceDetail({
                   position: "relative",
                   overflow: "hidden",
                   opacity: stale ? 0.55 : 1,
+                  filter: stale ? "blur(1.2px)" : undefined,
                   border: `1px solid ${sev === "warn" ? "var(--warn)" : sev === "crit" ? "var(--crit)" : "var(--border)"}`,
                   borderRadius: 8,
                   background: "#fff",

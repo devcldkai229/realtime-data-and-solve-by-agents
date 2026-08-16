@@ -16,6 +16,11 @@ const SCENARIOS = [
     label: "KB3 — LINE_01 / tool timeout",
     text: "Hãy tạo công việc kiểm tra LINE_01 và xử lý an toàn nếu dữ liệu hoặc Tool không phản hồi như mong đợi.",
   },
+  {
+    id: "kb4",
+    label: "KB4 — Mất tín hiệu CONVEYOR_01",
+    text: "CONVEYOR_01 không có dữ liệu, đánh giá tình hình dây chuyền và đề xuất xử lý.",
+  },
 ];
 
 export default function HeaderBar({

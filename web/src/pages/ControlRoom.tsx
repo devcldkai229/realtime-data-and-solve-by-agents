@@ -96,6 +96,22 @@ export default function ControlRoomPage() {
     <div className="cr-root">
       <HeaderBar snap={snap} aiLabel={aiLabel} onScenario={setText} />
       <ProtocolBar protocols={snap.protocols} />
+      {snap.system_status?.degraded_monitoring || (snap.kpis.devices_online < snap.kpis.devices_total) ? (
+        <div
+          style={{
+            margin: "0 12px",
+            padding: "8px 12px",
+            background: "#fff4d6",
+            border: "1px solid var(--warn)",
+            borderRadius: 8,
+            fontSize: 13,
+            fontWeight: 600,
+            color: "#16202b",
+          }}
+        >
+          Chế độ giám sát suy giảm — {snap.kpis.devices_online}/{snap.kpis.devices_total} cảm biến khả dụng
+        </div>
+      ) : null}
       <FreshnessBar snap={snap} />
       <KpiRow snap={snap} />
       <RequestBar text={text} status={ar?.status} onChange={setText} onSubmit={() => submitText(text)} />

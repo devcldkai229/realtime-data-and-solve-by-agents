@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import datetime
 from typing import Any
 
 from api.ops_risk import ops_risk
@@ -168,7 +169,27 @@ def _device_block(code: str, spec: Any, st: dict[str, Any], derived: dict[str, A
             worst = "crit"
         elif sev == "warn" and worst == "ok":
             worst = "warn"
-        out_metrics[name] = {"value": v, "caption": _caption(code, name, v, derived, metrics_live), "severity": sev}
+        last_label = None
+        if level in ("STALE", "OFFLINE", "AGING"):
+            last_ts = float(st.get("ts") or 0.0)
+            if last_ts:
+                last_label = datetime.fromtimestamp(last_ts).strftime("%H:%M:%S")
+        cap = _caption(code, name, v, derived, metrics_live)
+        if last_label and level in ("STALE", "OFFLINE"):
+            cap = f"Giá trị cuối lúc {last_label}"
+        elif last_label and level == "AGING":
+            cap = f"{cap} · tuổi {float(age or 0):.0f}s" if cap else f"tuổi {float(age or 0):.0f}s"
+        out_metrics[name] = {
+            "value": v,
+            "caption": cap,
+            "severity": sev,
+            "last_seen_label": last_label,
+            "stale": level in ("STALE", "OFFLINE") or bool(st.get("killed")),
+        }
+    killed = bool(st.get("killed"))
+    last_seen = float(st.get("ts") or 0.0) or None
+    if killed and age is not None:
+        last_seen = time.time() - float(age)
     return {
         "name_vi": spec.name_vi,
         "type": spec.type,
@@ -179,8 +200,9 @@ def _device_block(code: str, spec: Any, st: dict[str, Any], derived: dict[str, A
         "severity": worst if level not in ("STALE", "OFFLINE") else ("stale" if level == "STALE" else "offline"),
         "metrics": out_metrics,
         "related_devices": spec.related_devices,
-        "last_seen": float(st.get("ts") or 0.0) or None,
+        "last_seen": last_seen,
         "expected_interval_s": float(getattr(spec, "expected_interval_s", 1.0) or 1.0),
+        "killed": killed,
         "quality_flags": list(fr.get("flags") or []),
         "quality_ratio": fr.get("quality_ratio"),
         "data_status": "CLEAN" if has_real_data and not (fr.get("flags") or []) else ("FLAGGED" if fr.get("flags") else "NO_DATA"),
@@ -226,43 +248,97 @@ def _agg(code: str, name: str, pts: list, fallback: Any, window: str) -> dict[st
     }
 
 
-def _cross_device_metrics(ratio: float | None, gap: float | None, coh: float | None, hot: Any) -> list[dict[str, Any]]:
+def _derived_blob(blob: dict[str, Any], name: str) -> dict[str, Any]:
+    raw = blob.get(name)
+    return raw if isinstance(raw, dict) else {}
+
+
+def _cross_device_metrics(devices: dict[str, Any], hot: Any) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
-    trend = _derived_num(hot.get_derived("MOTOR_01") or {}, "current_load_trend_pct")
-    if ratio is not None:
+    conv_lv = str(((devices.get("CONVEYOR_01") or {}).get("freshness") or {}).get("level") or "")
+    m_der = hot.get_derived("MOTOR_01") or {}
+    c_der = hot.get_derived("CONVEYOR_01") or {}
+    l_der = hot.get_derived("LINE_01") or {}
+    p_der = hot.get_derived("PRESS_01") or {}
+
+    msc = _derived_blob(m_der, "motor_specific_current")
+    if conv_lv in ("STALE", "OFFLINE") or msc.get("status") == "UNAVAILABLE":
+        missing = msc.get("missing_inputs") or ["CONVEYOR_01.load"]
         result.append({
             "id": "motor_specific_current",
             "label": "Dòng/Tải (A/kg)",
-            "value": round(ratio, 4),
+            "value": None,
             "unit": "A/kg",
-            "note": f"↑{trend:.1f}% trong 2h" if trend is not None else "",
-            "warn": ratio > 0.08,
-            "tooltip": "Tăng dần = ma sát cơ khí tăng, phát hiện trước khi dòng tuyệt đối vượt ngưỡng",
+            "status": "UNAVAILABLE",
+            "note": "KHÔNG KHẢ DỤNG",
+            "warn": True,
+            "tooltip": "Thiếu đầu vào: " + ", ".join(missing),
         })
-    eff = _derived_num(hot.get_derived("CONVEYOR_01") or {}, "drive_efficiency")
-    if eff is not None:
-        eff_trend = _derived_num(hot.get_derived("CONVEYOR_01") or {}, "efficiency_trend_pct")
+    else:
+        ratio = _derived_num(m_der, "motor_specific_current")
+        m_cur = (devices.get("MOTOR_01") or {}).get("metrics", {}).get("current", {}).get("value")
+        c_load = (devices.get("CONVEYOR_01") or {}).get("metrics", {}).get("load", {}).get("value")
+        if ratio is None and m_cur is not None and c_load:
+            ratio = m_cur / c_load
+        if ratio is not None:
+            flags = list(msc.get("flags") or [])
+            result.append({
+                "id": "motor_specific_current",
+                "label": "Dòng/Tải (A/kg)",
+                "value": round(ratio, 4),
+                "unit": "A/kg",
+                "status": msc.get("status") or "OK",
+                "note": "DEGRADED_INPUT" if "DEGRADED_INPUT" in flags else "",
+                "warn": ratio > 0.08,
+                "tooltip": "Tăng dần = ma sát cơ khí tăng, phát hiện trước khi dòng tuyệt đối vượt ngưỡng",
+            })
+
+    mep = _derived_blob(m_der, "motor_efficiency_proxy")
+    if conv_lv in ("STALE", "OFFLINE") or mep.get("status") == "UNAVAILABLE":
         result.append({
-            "id": "drive_efficiency",
-            "label": "Hiệu suất truyền động",
-            "value": round(eff, 2),
-            "note": f"↓{abs(eff_trend):.1f}%" if eff_trend is not None and eff_trend < 0 else "",
-            "tooltip": "Ước lượng từ tải băng chuyền và dòng động cơ",
+            "id": "motor_efficiency_proxy",
+            "label": "Hiệu suất proxy",
+            "value": None,
+            "status": "UNAVAILABLE",
+            "note": "KHÔNG KHẢ DỤNG",
+            "tooltip": "Thiếu đầu vào: CONVEYOR_01.load",
         })
+
+    est = _derived_blob(c_der, "conveyor_load_estimated")
+    if est.get("status") == "ESTIMATED" and est.get("value") is not None:
+        result.append({
+            "id": "conveyor_load_estimated",
+            "label": "Tải ước lượng",
+            "value": est.get("value"),
+            "unit": "kg",
+            "status": "ESTIMATED",
+            "note": f"từ dòng động cơ, ±12% · ESTIMATED",
+            "tooltip": str(est.get("reason") or "ESTIMATED — không dùng cho hành động tự động"),
+            "confidence": est.get("confidence"),
+        })
+
+    gap = _derived_num(l_der, "line_motor_current_gap")
+    l_cur = (devices.get("LINE_01") or {}).get("metrics", {}).get("current", {}).get("value")
+    m_cur = (devices.get("MOTOR_01") or {}).get("metrics", {}).get("current", {}).get("value")
+    if gap is None and l_cur is not None and m_cur is not None:
+        gap = l_cur - m_cur
     if gap is not None:
         result.append({
             "id": "line_motor_current_gap",
             "label": "Chênh dòng LINE-MOTOR",
             "value": round(gap, 1),
             "unit": "A",
-            "note": "ổn định",
-            "tooltip": "LINE_01.current − MOTOR_01.current",
+            "status": "OK",
+            "note": "ổn định — dây chuyền vẫn chạy" if m_cur and float(m_cur) > 10 else "ổn định",
+            "tooltip": "LINE_01.current − MOTOR_01.current. Dòng motor cao = băng chuyền vẫn kéo tải.",
         })
+    coh = _derived_num(p_der, "furnace_coherence")
     if coh is not None:
         result.append({
             "id": "furnace_coherence",
             "label": "Đồng bộ PRESS↔PROBE",
             "value": round(coh, 2),
+            "status": "OK",
             "note": "r² · bình thường" if coh > 0.8 else "r² · cần kiểm tra",
             "tooltip": "Tương quan áp suất lò và nhiệt đầu dò",
         })
@@ -271,6 +347,14 @@ def _cross_device_metrics(ratio: float | None, gap: float | None, coh: float | N
 
 def build_snapshot(active_request: dict[str, Any] | None = None) -> dict[str, Any]:
     hot = get_hot_store()
+    try:
+        from derive.engine import DeriveEngine
+
+        DeriveEngine.load(os.path.join(os.path.dirname(__file__), "..", "..", "domain_pack", "derived.yaml")).compute_all(
+            hot, now=time.time()
+        )
+    except Exception:
+        pass
     reg = _registry()
     devices: dict[str, Any] = {}
     online = 0
@@ -287,13 +371,6 @@ def build_snapshot(active_request: dict[str, Any] | None = None) -> dict[str, An
         if (block.get("freshness") or {}).get("level") in ("FRESH", "AGING"):
             online += 1
     windows = _stream_windows(hot, devices)
-
-    m_cur = (devices.get("MOTOR_01") or {}).get("metrics", {}).get("current", {}).get("value")
-    c_load = (devices.get("CONVEYOR_01") or {}).get("metrics", {}).get("load", {}).get("value")
-    l_cur = (devices.get("LINE_01") or {}).get("metrics", {}).get("current", {}).get("value")
-    ratio = m_cur / c_load if (m_cur is not None and c_load) else None
-    gap = (l_cur - m_cur) if (l_cur is not None and m_cur is not None) else None
-    coh = _derived_num(hot.get_derived("PRESS_01") or {}, "furnace_coherence")
 
     derived_map = {code: hot.get_derived(code) or {} for code in devices}
     
@@ -355,7 +432,7 @@ def build_snapshot(active_request: dict[str, Any] | None = None) -> dict[str, An
             "chart_series": CHART_SERIES,
         },
         "devices": devices,
-        "cross_device": _cross_device_metrics(ratio, gap, coh, hot),
+        "cross_device": _cross_device_metrics(devices, hot),
         "cascade_anomalies": anomalies,
         "active_request": active_request,
         "system_status": _system_status(devices, anomalies),
@@ -363,11 +440,23 @@ def build_snapshot(active_request: dict[str, Any] | None = None) -> dict[str, An
 
 
 def _system_status(devices: dict[str, Any], anomalies: list[dict[str, Any]]) -> dict[str, Any]:
+    total = max(1, len(devices))
+    usable = sum(1 for d in devices.values() if (d.get("freshness") or {}).get("level") in ("FRESH", "AGING"))
     offline_count = sum(1 for d in devices.values() if (d.get("freshness") or {}).get("level") == "OFFLINE")
+    stale_count = sum(1 for d in devices.values() if (d.get("freshness") or {}).get("level") == "STALE")
     degraded_count = sum(1 for d in devices.values() if (d.get("cascade") or {}).get("is_degraded"))
-    
+
+    killed_count = sum(1 for d in devices.values() if d.get("killed"))
+    if usable < total or killed_count:
+        return {
+            "ok": False,
+            "degraded_monitoring": True,
+            "text": f"Chế độ giám sát suy giảm — {usable}/{total} cảm biến khả dụng",
+        }
     if offline_count > 0:
         return {"ok": False, "text": f"{offline_count} device(s) OFFLINE"}
+    if stale_count > 0:
+        return {"ok": False, "text": f"{stale_count} device(s) STALE"}
     if degraded_count > 0:
         return {"ok": False, "text": f"{degraded_count} device(s) DEGRADED (upstream failure)"}
     if anomalies:
@@ -404,6 +493,7 @@ def telemetry_frame(subscribe: set[str] | list[str] | None = None) -> dict[str, 
                 "freshness": fr,
                 "last_seen": block.get("last_seen"),
                 "expected_interval_s": block.get("expected_interval_s") or 1.0,
+                "killed": bool(block.get("killed")),
             }
         )
     device = None
@@ -440,6 +530,7 @@ def telemetry_frame(subscribe: set[str] | list[str] | None = None) -> dict[str, 
             "metrics": block.get("metrics"),
             "last_seen": block.get("last_seen"),
             "expected_interval_s": block.get("expected_interval_s") or 1.0,
+            "killed": bool(block.get("killed")),
             "primary": prim,
             "secondary": sec,
             "sliding_5m": _avg(hist_5, float(prim_val) if prim_val is not None else None),

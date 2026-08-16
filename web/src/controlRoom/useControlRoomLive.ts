@@ -34,6 +34,7 @@ type TelTick = {
     severity?: string;
     last_seen?: number | null;
     expected_interval_s?: number;
+    killed?: boolean;
     name_vi?: string;
     type?: string;
     primary?: string;
@@ -49,6 +50,7 @@ type TelTick = {
     freshness?: DeviceSnap["freshness"];
     last_seen?: number | null;
     expected_interval_s?: number;
+    killed?: boolean;
   }[];
   kpis?: Snapshot["kpis"];
 };
@@ -155,7 +157,7 @@ export function useControlRoomLive(selected: string) {
           d.derived_secondary != null
             ? Number(d.derived_secondary)
             : Number((d.metrics || {})[sec]?.value ?? pv);
-        if (Number.isFinite(pv)) {
+        if (Number.isFinite(pv) && !d.killed) {
           arr.push({
             t: tick.ts || Date.now() / 1000,
             primary: pv,
@@ -184,6 +186,7 @@ export function useControlRoomLive(selected: string) {
             severity: tick.device.severity || devices[tick.device.code]?.severity,
             last_seen: tick.device.last_seen,
             expected_interval_s: tick.device.expected_interval_s,
+            killed: Boolean(tick.device.killed),
           });
         }
         for (const o of tick.others || []) {
@@ -192,6 +195,7 @@ export function useControlRoomLive(selected: string) {
             severity: o.severity || devices[o.code]?.severity,
             last_seen: o.last_seen,
             expected_interval_s: o.expected_interval_s,
+            killed: Boolean(o.killed),
           });
         }
         const kpis = tick.kpis ? { ...prev.kpis, ...tick.kpis, risk: tick.kpis.risk || prev.kpis.risk } : prev.kpis;

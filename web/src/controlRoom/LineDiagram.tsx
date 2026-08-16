@@ -49,7 +49,7 @@ export default function LineDiagram({
         if (!na || !nb) return null;
         const da = snap.devices[a];
         const db = snap.devices[b];
-        const staleEdge = ["STALE", "OFFLINE"].includes(da?.freshness?.level || "") || ["STALE", "OFFLINE"].includes(db?.freshness?.level || "");
+        const staleEdge = ["STALE", "OFFLINE", "AGING"].includes(da?.freshness?.level || "") || ["STALE", "OFFLINE"].includes(db?.freshness?.level || "");
         return (
           <line
             key={`${a}-${b}`}
@@ -71,7 +71,7 @@ export default function LineDiagram({
         const hl = focusing && targets.includes(n.id);
         const dim = focusing && !targets.includes(n.id);
         const age = d?.freshness?.age_s;
-        const staleNode = lv === "STALE" || lv === "OFFLINE" || ["stale", "offline"].includes(String(d?.severity));
+        const staleNode = lv === "STALE" || lv === "OFFLINE" || ["stale", "offline"].includes(String(d?.severity)) || Boolean(d?.killed);
         return (
           <g
             key={n.id}
@@ -116,8 +116,14 @@ export default function LineDiagram({
               }
             />
             <text x={8} y={50} fontSize={9} fill="#5a6b7c" fontFamily="JetBrains Mono, monospace">
-              {age != null ? `${Number(age).toFixed(1)}s` : "—"}
+              {staleNode && age != null ? `Mất tín hiệu ${Number(age).toFixed(0)}s` : age != null ? `${Number(age).toFixed(1)}s` : "—"}
             </text>
+            {lv === "OFFLINE" || d?.killed ? (
+              <>
+                <line x1={12} y1={10} x2={128} y2={46} stroke="#5a6b7c" strokeWidth={2} />
+                <line x1={128} y1={10} x2={12} y2={46} stroke="#5a6b7c" strokeWidth={2} />
+              </>
+            ) : null}
           </g>
         );
       })}

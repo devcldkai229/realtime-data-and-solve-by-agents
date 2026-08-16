@@ -112,6 +112,9 @@ def test_production_orders_schema():
 
 
 def test_ag5_creates_and_verifies():
+    from control.guardrail import reset_state
+
+    reset_state()
     _seed_motor()
     key = make_key("TEST_WO", "MOTOR_01", "INSPECTION", "S1", "pytest")
 
@@ -166,7 +169,14 @@ def test_ag5_timeout_list_before_retry(monkeypatch):
     monkeypatch.setattr("agents.ag5_action.call", fake_call)
     monkeypatch.setattr(
         "agents.ag5_action.verify_resource",
-        lambda kind, rid, expected=None: type("V", (), {"as_dict": lambda self: {"status": "VERIFIED", "checked_fields": 5, "mismatches": []}})(),
+        lambda kind, rid, expected=None: type(
+            "V",
+            (),
+            {
+                "status": "VERIFIED",
+                "as_dict": lambda self: {"status": "VERIFIED", "checked_fields": 5, "mismatches": []},
+            },
+        )(),
     )
 
     async def m():

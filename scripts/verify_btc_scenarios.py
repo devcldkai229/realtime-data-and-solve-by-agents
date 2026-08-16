@@ -192,6 +192,41 @@ def scenario3() -> dict[str, Any]:
     }
 
 
+def scenario4() -> dict[str, Any]:
+    requests.post(f"{API}/demo/kill-sensor", json={"device_code": "CONVEYOR_01", "action": "kill"}, timeout=10)
+    text = "CONVEYOR_01 không có dữ liệu, đánh giá tình hình dây chuyền và đề xuất xử lý."
+    out = _submit(text)
+    res = out["result"]
+    plan = res.get("task_plan") or {}
+    agents = _agents(res)
+    actions = res.get("actions") or []
+    obs = next((a for a in (res.get("agent_results") or []) if a.get("agent") == "AG1_OBSERVER"), {})
+    claims = res.get("claims") or []
+    snap = requests.get(f"{API}/ops/snapshot", timeout=10).json()
+    cross = snap.get("cross_device") or []
+    msc = next((x for x in cross if x.get("id") == "motor_specific_current"), {})
+    conv = (snap.get("devices") or {}).get("CONVEYOR_01") or {}
+    motor = (snap.get("devices") or {}).get("MOTOR_01") or {}
+    blocked = any((a.get("guardrail") or {}).get("verdict") in ("VETO", "REQUIRE_HUMAN") for a in actions)
+    replan = any(a.get("replan") or a.get("incident") for a in actions)
+    checks = {
+        "intent_sensor_loss": plan.get("intent") == "SENSOR_LOSS",
+        "has_ag1": "AG1_OBSERVER" in agents,
+        "has_ag5": "AG5_ACTION" in agents,
+        "observer_scarcity": "mất" in str(obs.get("summary") or "").lower() or "STALE" in str(obs.get("summary") or ""),
+        "no_fresh_conveyor_claim": not any(
+            "CONVEYOR_01:" in str((c.get("evidence") or {}).get("ref") or "") for c in claims
+        ),
+        "msc_unavailable": msc.get("status") == "UNAVAILABLE" or msc.get("value") is None,
+        "motor_still_fresh": ((motor.get("freshness") or {}).get("level") in ("FRESH", "AGING")),
+        "conveyor_not_fresh": ((conv.get("freshness") or {}).get("level") in ("AGING", "STALE", "OFFLINE")),
+        "guardrail_blocked": blocked,
+        "replan_or_incident": replan or any(a.get("incident") for a in actions),
+    }
+    requests.post(f"{API}/demo/kill-sensor", json={"device_code": "CONVEYOR_01", "action": "revive"}, timeout=10)
+    return {"name": "S4_SENSOR_LOSS", "text": text, "agents": agents, "plan": plan, "checks": checks}
+
+
 def _print(block: dict[str, Any]) -> bool:
     checks = block.get("checks") or {}
     ok = all(bool(v) for v in checks.values())
@@ -217,7 +252,9 @@ def main() -> int:
     ok2 = _print(s2)
     s3 = scenario3()
     ok3 = _print(s3)
-    summary = {"s1": ok1, "s2": ok2, "s3": ok3}
+    s4 = scenario4()
+    ok4 = _print(s4)
+    summary = {"s1": ok1, "s2": ok2, "s3": ok3, "s4": ok4}
     print("=" * 64)
     print("SUMMARY", json.dumps(summary))
     return 0 if all(summary.values()) else 1

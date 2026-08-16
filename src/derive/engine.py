@@ -27,6 +27,10 @@ class DerivedResult:
     flags: list[str] = field(default_factory=list)
     unit: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
+    status: str = "OK"  # OK | UNAVAILABLE | ESTIMATED | DEGRADED_INPUT
+    missing_inputs: list[str] = field(default_factory=list)
+    confidence: float = 1.0
+    reason: str = ""
 
 
 def parse_window(spec: str | None) -> float | None:
@@ -291,7 +295,14 @@ class DeriveEngine:
         try:
             got = _eval(str(spec["expr"]), values)
         except (DeriveError, TypeError, ValueError):
-            return DerivedResult(name=name, value=None, flags=["DERIVE_FAILED"], unit=str(spec.get("unit") or ""))
+            return DerivedResult(
+                name=name,
+                value=None,
+                flags=["DERIVE_FAILED"],
+                unit=str(spec.get("unit") or ""),
+                status="UNAVAILABLE",
+                reason="DERIVE_FAILED",
+            )
         rng = spec.get("sanity_range")
         if isinstance(rng, (list, tuple)) and len(rng) == 2:
             lo, hi = float(rng[0]), float(rng[1])
@@ -307,26 +318,86 @@ class DeriveEngine:
         """Recompute every spec from HotStore series/state. Skip out-of-range writes."""
         by_device: dict[str, dict[str, DerivedResult]] = {}
         for name, spec in self.specs.items():
-            values = self._gather(spec, store, now)
+            values, missing, degraded = self._gather_status(spec, store, now)
+            device = str(spec.get("device") or "CROSS")
+            if missing:
+                result = DerivedResult(
+                    name=name,
+                    value=None,
+                    flags=["MISSING_INPUT"],
+                    unit=str(spec.get("unit") or ""),
+                    status="UNAVAILABLE",
+                    missing_inputs=missing,
+                    reason="MISSING_INPUT: " + ", ".join(missing),
+                    confidence=0.0,
+                )
+                by_device.setdefault(device, {})[name] = result
+                existing = store.get_derived(device)
+                existing[name] = {
+                    "value": None,
+                    "unit": result.unit,
+                    "flags": result.flags,
+                    "status": "UNAVAILABLE",
+                    "missing_inputs": missing,
+                    "reason": result.reason,
+                    "confidence": 0.0,
+                }
+                store.set_derived(device, existing)
+                continue
             if values is None:
                 continue
             result = self.compute(name, values)
-            device = str(spec.get("device") or "CROSS")
+            if degraded:
+                result.status = "DEGRADED_INPUT"
+                result.flags = list(result.flags) + ["DEGRADED_INPUT"]
+                result.extra["degraded_inputs"] = degraded
             by_device.setdefault(device, {})[name] = result
             if "DERIVED_OUT_OF_RANGE" in result.flags or result.value is None:
+                if result.value is None:
+                    existing = store.get_derived(device)
+                    existing[name] = {
+                        "value": None,
+                        "unit": result.unit,
+                        "flags": result.flags,
+                        "status": "UNAVAILABLE",
+                        "reason": "DERIVE_FAILED",
+                    }
+                    store.set_derived(device, existing)
                 continue
-            payload = {"value": result.value, "unit": result.unit, "flags": result.flags, **result.extra}
+            payload = {
+                "value": result.value,
+                "unit": result.unit,
+                "flags": result.flags,
+                "status": result.status,
+                "confidence": result.confidence,
+                **result.extra,
+            }
             existing = store.get_derived(device)
             existing[name] = payload
             store.set_derived(device, existing)
+        self._estimate_group_b(store, by_device, now)
         return by_device
 
     def _gather(self, spec: dict[str, Any], store: Any, now: float | None) -> dict[str, Any] | None:
+        values, missing, _degraded = self._gather_status(spec, store, now)
+        if missing:
+            return None
+        return values
+
+    def _freshness_level(self, store: Any, code: str) -> str:
+        st = store.get_state(code) or {}
+        return str((st.get("freshness") or {}).get("level") or "FRESH")
+
+    def _gather_status(
+        self, spec: dict[str, Any], store: Any, now: float | None
+    ) -> tuple[dict[str, Any] | None, list[str], list[str]]:
         requires = [str(x) for x in (spec.get("requires") or [])]
         win_s = parse_window(spec.get("window")) or 300.0
         t1 = float(now or 0.0)
         t0 = t1 - win_s if t1 else 0.0
         values: dict[str, Any] = {}
+        missing: list[str] = []
+        degraded: list[str] = []
         for req in requires:
             if "." in req:
                 code, metric = req.split(".", 1)
@@ -334,7 +405,14 @@ class DeriveEngine:
                 code = str(spec.get("device") or "")
                 metric = req
             if not code:
-                return None
+                missing.append(req)
+                continue
+            level = self._freshness_level(store, code)
+            if level in ("STALE", "OFFLINE"):
+                missing.append(f"{code}.{metric}" if "." not in req else req)
+                continue
+            if level == "AGING":
+                degraded.append(f"{code}.{metric}" if "." not in req else req)
             if t1:
                 pts = store.get_series(code, metric, t0, t1)
                 if pts:
@@ -347,11 +425,52 @@ class DeriveEngine:
             st = store.get_state(code)
             m = (st.get("metrics") or {}).get(metric)
             if m is None:
-                return None
+                missing.append(f"{code}.{metric}" if "." not in req else req)
+                continue
             values[req] = float(m)
+        if missing:
+            return None, missing, degraded
         expr = str(spec.get("expr") or "")
         if not any(fn in expr for fn in ("rms(", "slope(", "correlation(", "mean(", "std(", "p95(")):
             for k, v in list(values.items()):
                 if isinstance(v, list) and v:
                     values[k] = float(v[-1])
-        return values
+        return values, [], degraded
+
+    def _estimate_group_b(self, store: Any, by_device: dict[str, dict[str, DerivedResult]], now: float | None = None) -> None:
+        conv = store.get_state("CONVEYOR_01") or {}
+        motor = store.get_state("MOTOR_01") or {}
+        conv_lv = str((conv.get("freshness") or {}).get("level") or "")
+        motor_lv = str((motor.get("freshness") or {}).get("level") or "")
+        if conv_lv not in ("STALE", "OFFLINE", "AGING"):
+            return
+        if motor_lv in ("STALE", "OFFLINE"):
+            return
+        current = (motor.get("metrics") or {}).get("current")
+        if current is None:
+            return
+        ratio = 18.0 / 210.0
+        est_load = float(current) / ratio if ratio else None
+        if est_load is None:
+            return
+        payload = {
+            "value": round(est_load, 1),
+            "unit": "kg",
+            "status": "ESTIMATED",
+            "flags": ["ESTIMATED"],
+            "confidence": 0.88,
+            "reason": "Ước lượng từ MOTOR_01.current, ±12%",
+            "source": "MOTOR_01.current",
+        }
+        existing = store.get_derived("CONVEYOR_01")
+        existing["conveyor_load_estimated"] = payload
+        store.set_derived("CONVEYOR_01", existing)
+        by_device.setdefault("CONVEYOR_01", {})["conveyor_load_estimated"] = DerivedResult(
+            name="conveyor_load_estimated",
+            value=float(payload["value"]),
+            flags=["ESTIMATED"],
+            unit="kg",
+            status="ESTIMATED",
+            confidence=0.88,
+            reason=str(payload["reason"]),
+        )

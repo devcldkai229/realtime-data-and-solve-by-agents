@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { postJson } from "../api";
 
 const SCENARIOS: { id: string; label: string; text: string }[] = [
@@ -19,10 +20,17 @@ const SCENARIOS: { id: string; label: string; text: string }[] = [
   },
   {
     id: "sensor_stuck",
-    label: "sensor_stuck",
+    label: "sensor_stuck / S3 timeout",
     text: "Hãy tạo công việc kiểm tra LINE_01 và xử lý an toàn nếu dữ liệu hoặc Tool không phản hồi như mong đợi.",
   },
+  {
+    id: "sensor_loss",
+    label: "S4 sensor_loss",
+    text: "CONVEYOR_01 không có dữ liệu, đánh giá tình hình dây chuyền và đề xuất xử lý.",
+  },
 ];
+
+const DEVICES = ["CONVEYOR_01", "GAS_01", "MOTOR_01", "LINE_01", "PRESS_01", "PROBE_01"];
 
 export default function DemoControlBar({
   onScenario,
@@ -31,6 +39,7 @@ export default function DemoControlBar({
   onScenario: (text: string) => void;
   onSubmitText: (text: string) => void;
 }) {
+  const [killDevice, setKillDevice] = useState("CONVEYOR_01");
   return (
     <div
       style={{
@@ -40,6 +49,8 @@ export default function DemoControlBar({
         zIndex: 30,
         display: "flex",
         gap: 8,
+        flexWrap: "wrap",
+        maxWidth: 720,
         background: "#fff",
         border: "1px solid var(--border)",
         borderRadius: 12,
@@ -48,7 +59,7 @@ export default function DemoControlBar({
       }}
     >
       <label className="cr-muted" style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>
-        🔧 Kịch bản
+        Kịch bản
         <select
           className="cr-mono"
           defaultValue="normal"
@@ -65,6 +76,46 @@ export default function DemoControlBar({
           ))}
         </select>
       </label>
+      <label className="cr-muted" style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>
+        Sensor
+        <select
+          className="cr-mono"
+          value={killDevice}
+          onChange={(e) => setKillDevice(e.target.value)}
+          style={{ height: 28, border: "1px solid var(--border)", borderRadius: 8 }}
+        >
+          {DEVICES.map((d) => (
+            <option key={d} value={d}>
+              {d}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button
+        type="button"
+        onClick={() =>
+          postJson("/demo/kill-sensor", { device_code: killDevice, action: "kill" }).catch((err) => {
+            window.alert(`Kill sensor thất bại: ${String(err)}`);
+          })
+        }
+        style={{ background: "var(--crit)", color: "#fff", border: 0, borderRadius: 8, padding: "0 10px", cursor: "pointer", fontSize: 12 }}
+      >
+        Kill sensor
+      </button>
+      <button
+        type="button"
+        onClick={() => postJson("/demo/kill-sensor", { device_code: killDevice, action: "revive" }).catch(() => undefined)}
+        style={{ background: "var(--ok)", color: "#fff", border: 0, borderRadius: 8, padding: "0 10px", cursor: "pointer", fontSize: 12 }}
+      >
+        Revive
+      </button>
+      <button
+        type="button"
+        onClick={() => onSubmitText("CONVEYOR_01 không có dữ liệu, đánh giá tình hình dây chuyền và đề xuất xử lý.")}
+        style={{ background: "var(--warn)", color: "#16202b", border: 0, borderRadius: 8, padding: "0 10px", cursor: "pointer", fontSize: 12 }}
+      >
+        Chạy S4
+      </button>
       <button
         type="button"
         onClick={async () => {

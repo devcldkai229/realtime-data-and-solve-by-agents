@@ -26,6 +26,7 @@ export type DeviceSnap = {
   related_devices?: string[];
   last_seen?: number | null;
   expected_interval_s?: number;
+  killed?: boolean;
   quality_flags?: string[];
   quality_ratio?: number | null;
   data_status?: string;
@@ -34,11 +35,13 @@ export type DeviceSnap = {
 export type CrossDevice = {
   id: string;
   label: string;
-  value: number;
+  value: number | null;
   unit?: string;
   note?: string;
   warn?: boolean;
   tooltip?: string;
+  status?: string;
+  confidence?: number;
 };
 
 export type StreamRow = {
@@ -94,7 +97,7 @@ export type Snapshot = {
   devices: Record<string, DeviceSnap>;
   cross_device: CrossDevice[];
   active_request: ActiveRequest | null;
-  system_status: { ok: boolean; text: string };
+  system_status: { ok: boolean; text: string; degraded_monitoring?: boolean };
 };
 
 export async function fetchSnapshot(): Promise<Snapshot> {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,6 +27,38 @@ class Client:
     queued: int = 0
     dropped: int = 0
     alive: bool = True
+
+
+_AUTO_SENSOR: dict[str, float] = {}
+
+
+async def maybe_auto_sensor_loss() -> None:
+    """Path A: after ~40s STALE, submit SENSOR_LOSS once per device."""
+    try:
+        from agents.orchestrator import ORCH
+
+        now = time.time()
+        for row in factory_devices():
+            code = str(row.get("code") or "")
+            fr = row.get("freshness") or {}
+            level = str(fr.get("level") or "")
+            age = float(fr.get("age_s") or 0.0)
+            if level not in ("STALE", "OFFLINE") or age < 40.0:
+                continue
+            if code in _AUTO_SENSOR and now - _AUTO_SENSOR[code] < 600:
+                continue
+            running = any(str(r.get("status")) == "RUNNING" for r in ORCH.requests.values())
+            if running:
+                continue
+            text = f"{code} không có dữ liệu, đánh giá tình hình dây chuyền và đề xuất xử lý."
+            _AUTO_SENSOR[code] = now
+            await ORCH.submit(text, request_id=f"req-auto-sensor-{code}-{int(now)}")
+            await emit_event(
+                "agent.request.auto",
+                {"device": code, "reason": "STALE>=40s", "last_ts": row.get("ts"), "freshness": fr},
+            )
+    except Exception as e:
+        log.debug("auto sensor_loss skipped: %s", e)
 
 
 CLIENTS: list[Client] = []
@@ -144,11 +177,18 @@ async def emit_event(kind: str, payload: dict[str, Any]) -> None:
     await asyncio.gather(*(_send(c, msg) for c in targets), return_exceptions=True)
 
 
+_TICK_N = 0
+
+
 async def _loop() -> None:
+    global _TICK_N
     while True:
         try:
             state_store.seed_and_tick()
             await broadcast_tick()
+            _TICK_N += 1
+            if _TICK_N % 5 == 0:
+                await maybe_auto_sensor_loss()
         except Exception as e:
             log.warning("tick: %s", e)
         await asyncio.sleep(TICK_S)

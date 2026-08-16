@@ -6,6 +6,7 @@ from typing import Any
 
 from agents.base import AgentContext, BaseAgent
 from agents.tools import call
+from common.format_vi import fmt_ppm, fmt_ppm_per_min
 
 
 def _derived_value(blob: dict[str, Any], name: str) -> Any:
@@ -28,7 +29,8 @@ class Safety(BaseAgent):
 
     async def handle(self, payload: dict[str, Any], ctx: AgentContext) -> dict[str, Any]:
         devices = list(payload.get("devices") or payload.get("target_devices") or ["GAS_01"])
-        if "GAS_01" not in devices:
+        intent = str(payload.get("intent") or "")
+        if intent != "SENSOR_LOSS" and "GAS_01" not in devices:
             devices = ["GAS_01", *devices]
         risks: list[dict[str, Any]] = []
         claims: list[dict[str, Any]] = []
@@ -60,6 +62,29 @@ class Safety(BaseAgent):
                         "evidence_ref": fr.get("ref"),
                     }
                 )
+                if intent == "SENSOR_LOSS" and code.startswith("CONVEYOR"):
+                    motor = await call("get_device_state", self.agent_id, {"device_code": "MOTOR_01"})
+                    amps = (motor.get("metrics") or {}).get("current")
+                    risks.append(
+                        {
+                            "type": "INDIRECT",
+                            "description": (
+                                f"Rủi ro trực tiếp mất CONVEYOR_01 thấp. Rủi ro gián tiếp: mất phát hiện sớm ma sát MOTOR_01. "
+                                f"MOTOR_01.current={amps}A — nếu ≥10A thì băng chuyền vẫn kéo tải, hỏng cảm biến chứ không phải dừng thiết bị."
+                            ),
+                            "evidence_ref": motor.get("ref"),
+                        }
+                    )
+                    if risk_level == "LOW":
+                        risk_level = "MEDIUM"
+                    rec_action = "REQUIRE_HUMAN"
+                    claims.append(
+                        {
+                            "statement": f"MOTOR_01.current={amps} (cảm biến còn FRESH) — không kết luận băng chuyền dừng",
+                            "evidence": {"type": "device_state", "ref": motor.get("ref") or "MOTOR_01:state:0", "value": amps},
+                        }
+                    )
+                    continue
                 risk_level = "HIGH" if risk_level != "CRITICAL" else risk_level
                 rec_action = "REQUIRE_HUMAN"
                 continue
@@ -92,7 +117,7 @@ class Safety(BaseAgent):
                 else:
                     claims.append(
                         {
-                            "statement": f"gas_rate_of_rise={rate} ppm/min",
+                            "statement": f"Tốc độ tăng khí {fmt_ppm_per_min(rate)}",
                             "evidence": {
                                 "type": "derived",
                                 "ref": rate_ref,
@@ -120,7 +145,7 @@ class Safety(BaseAgent):
                     risks.append(
                         {
                             "type": "GAS",
-                            "description": f"Tốc độ tăng khí {rate} ppm/min (không dùng mỗi ppm tuyệt đối {gas})",
+                            "description": f"Tốc độ tăng khí {fmt_ppm_per_min(rate)} (không dùng mỗi ppm tuyệt đối {fmt_ppm(gas)})",
                             "evidence_ref": rate_ref,
                         }
                     )
@@ -169,10 +194,17 @@ class Safety(BaseAgent):
             ai_note = str(llm_out.get("text") or "")[:800]
         except Exception:
             ai_note = ""
-        summary = (
+        if intent == "SENSOR_LOSS":
+            summary = (
+                f"An toàn {risk_level}. Mất giác quan CONVEYOR_01: rủi ro trực tiếp thấp; "
+                "rủi ro gián tiếp là mất khả năng phát hiện sớm ma sát cơ khí MOTOR_01. "
+                "Không tự dừng dây chuyền."
+            )
+        else:
+            summary = (
             f"An toàn {risk_level}, khuyến nghị {rec_action}. "
-            f"GAS_01 freshness={gas_fresh}, ppm hiện tại={gas_ppm} (ngữ cảnh, không phải ngưỡng quyết định). "
-            f"Dùng tốc độ tăng khí gas_rate_of_rise={gas_rate} ppm/min. "
+            f"GAS_01 freshness={gas_fresh}, nồng độ hiện tại {fmt_ppm(gas_ppm)} (ngữ cảnh, không phải ngưỡng quyết định). "
+            f"Tốc độ tăng khí {fmt_ppm_per_min(gas_rate)}. "
             f"Không tự dừng máy — cần quản lý ca chọn thông gió hoặc dừng khu vực."
         )
         return {

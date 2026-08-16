@@ -1,4 +1,4 @@
-"""Nine Track C guardrail rules. First VETO or REQUIRE_HUMAN wins."""
+"""Track C guardrail rules. First VETO or REQUIRE_HUMAN wins. R7/R9/R10 skipped for whitelist."""
 
 from __future__ import annotations
 
@@ -21,6 +21,15 @@ ROOT = Path(__file__).resolve().parents[2]
 PATH = ROOT / "domain_pack" / "guardrails.yaml"
 
 Verdict = Literal["ALLOW", "REQUIRE_HUMAN", "VETO"]
+
+WHITELIST_NO_FRESH_DATA = frozenset(
+    {
+        "CREATE_INCIDENT",
+        "SEND_NOTIFICATION",
+        "REQUEST_APPROVAL",
+    }
+)
+SENSOR_TASK_TYPES = frozenset({"SENSOR_CHECK", "SENSOR_INSPECTION", "SENSOR_LOSS"})
 
 _CMP = re.compile(r"^([\w.]+)\s*(<=|>=|<|>|==)\s*(.+)$")
 _IN = re.compile(r"^([\w.]+)\s+in\s+\[(.+)\]$")
@@ -208,29 +217,94 @@ def check_all(action: dict[str, Any], context: dict[str, Any] | None = None) -> 
     if confidence < 0.7:
         return _v("REQUIRE_HUMAN", "R6_LOW_CONFIDENCE", f"confidence={confidence}")
 
-    for code in devices:
-        nested = ctx.get(code) if isinstance(ctx.get(code), dict) else {}
-        flags = set(nested.get("flags") or ctx.get(f"{code}.flags") or action.get("quality_flags") or [])
-        if flags & BLOCKING_FLAGS:
-            return _v("VETO", "R7_DATA_QUALITY", f"{code} blocking flags {sorted(flags & BLOCKING_FLAGS)}")
+    task_type = str(action.get("task_type") or "")
+    skip_fresh = action_id in WHITELIST_NO_FRESH_DATA or task_type in SENSOR_TASK_TYPES or bool(action.get("freshness_exempt"))
 
     if _kill_switch():
         return _v("VETO", "R8_KILL_SWITCH", "GLOBAL_AUTOMATION_DISABLED")
 
-    for code in devices:
-        nested = ctx.get(code) if isinstance(ctx.get(code), dict) else {}
-        level = str(nested.get("freshness") or ctx.get(f"{code}.freshness") or action.get("freshness") or "FRESH")
-        if level == "OFFLINE":
-            return _v("VETO", "R9_DATA_FRESHNESS", f"{code} is OFFLINE")
-        if level == "STALE":
-            return _v("REQUIRE_HUMAN", "R9_DATA_FRESHNESS", f"{code} is STALE")
-        
-        # Check cascade: upstream device failures
-        effective = str(nested.get("effective_level") or ctx.get(f"{code}.effective_level") or "")
-        upstream_issues = nested.get("upstream_issues") or ctx.get(f"{code}.upstream_issues") or []
-        if "OFFLINE" in effective or any("OFFLINE" in str(u) for u in upstream_issues):
-            return _v("VETO", "R10_CASCADE_FAILURE", f"{code} upstream is OFFLINE: {upstream_issues}")
-        if "STALE" in effective or any("STALE" in str(u) for u in upstream_issues):
-            return _v("REQUIRE_HUMAN", "R10_CASCADE_FAILURE", f"{code} upstream is STALE: {upstream_issues}")
+    if not skip_fresh:
+        triggered: list[GuardrailVerdict] = []
+        for code in devices:
+            nested = ctx.get(code) if isinstance(ctx.get(code), dict) else {}
+            flags = set(nested.get("flags") or ctx.get(f"{code}.flags") or action.get("quality_flags") or [])
+            if flags & BLOCKING_FLAGS:
+                triggered.append(
+                    GuardrailVerdict("R7_DATA_QUALITY", "VETO", f"{code} blocking flags {sorted(flags & BLOCKING_FLAGS)}")
+                )
+        ratio = _fresh_ratio()
+        if (
+            ratio is not None
+            and ratio < 0.8
+            and action_id in {"STOP_PRODUCTION_LINE", "INCREASE_MOTOR_LOAD", "DECREASE_MOTOR_LOAD", "VENTILATE_AREA", "EVACUATE_AREA"}
+        ):
+            triggered.append(
+                GuardrailVerdict("R7_DATA_QUALITY", "VETO", f"tỉ lệ thiết bị FRESH={ratio:.0%} < 80%")
+            )
+        for code in devices:
+            nested = ctx.get(code) if isinstance(ctx.get(code), dict) else {}
+            level = str(nested.get("freshness") or ctx.get(f"{code}.freshness") or action.get("freshness") or "FRESH")
+            if level == "OFFLINE":
+                triggered.append(GuardrailVerdict("R9_DATA_FRESHNESS", "VETO", f"{code} is OFFLINE"))
+            elif level == "STALE":
+                triggered.append(GuardrailVerdict("R9_DATA_FRESHNESS", "REQUIRE_HUMAN", f"{code} is STALE"))
+            effective = str(nested.get("effective_level") or ctx.get(f"{code}.effective_level") or "")
+            upstream_issues = nested.get("upstream_issues") or ctx.get(f"{code}.upstream_issues") or []
+            if "OFFLINE" in effective or any("OFFLINE" in str(u) for u in upstream_issues):
+                triggered.append(
+                    GuardrailVerdict("R11_CASCADE_FAILURE", "VETO", f"{code} upstream is OFFLINE: {upstream_issues}")
+                )
+            elif "STALE" in effective or any("STALE" in str(u) for u in upstream_issues):
+                triggered.append(
+                    GuardrailVerdict("R11_CASCADE_FAILURE", "REQUIRE_HUMAN", f"{code} upstream is STALE: {upstream_issues}")
+                )
+        missing = list(action.get("missing_critical_inputs") or [])
+        if not missing:
+            missing = _missing_critical(devices)
+        if missing:
+            triggered.append(
+                GuardrailVerdict(
+                    "R10_MISSING_INPUT",
+                    "VETO",
+                    "Critical input unavailable: " + ", ".join(missing),
+                )
+            )
+        if triggered:
+            veto = next((t for t in triggered if t.verdict == "VETO"), None)
+            pick = veto or triggered[0]
+            extra = "; ".join(f"{t.rule}={t.verdict} ({t.explanation})" for t in triggered)
+            return _v(pick.verdict, pick.rule, extra)
 
     return _v("ALLOW", "OK", "ok")
+
+
+def _fresh_ratio() -> float | None:
+    try:
+        from common.devices import DeviceRegistry
+    except Exception:
+        return None
+    store = get_hot_store()
+    codes = list(DeviceRegistry.from_path().devices) or []
+    if len(codes) < 4:
+        return None
+    levels: list[str] = []
+    for code in codes:
+        st = store.get_state(code) or {}
+        if not st:
+            continue
+        levels.append(str((st.get("freshness") or {}).get("level") or "OFFLINE"))
+    if len(levels) < 4:
+        return None
+    fresh = sum(1 for lv in levels if lv == "FRESH")
+    return fresh / len(levels)
+
+
+def _missing_critical(devices: list[str]) -> list[str]:
+    store = get_hot_store()
+    missing: list[str] = []
+    for code in devices:
+        st = store.get_state(code) or {}
+        lv = str((st.get("freshness") or {}).get("level") or "FRESH")
+        if code == "CONVEYOR_01" and lv in ("STALE", "OFFLINE"):
+            missing.append("CONVEYOR_01.load")
+    return missing

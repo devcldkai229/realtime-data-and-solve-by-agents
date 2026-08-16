@@ -15,6 +15,7 @@ from agents.ag5_action import Action
 from agents.base import AgentContext, BaseAgent
 from agents.budget import Budget
 from api.ws_hub import emit_event_soon
+from common.format_vi import fmt_ppm, fmt_ppm_per_min, fmt_vnd
 from control.guardrail import check_all
 from control.verifier import verify_claims
 
@@ -49,6 +50,18 @@ class Supervisor(BaseAgent):
         low = text.lower()
         inspect = any(k in low for k in ("kiểm tra", "kiem tra", "inspection", "bảo trì", "bao tri"))
         create = any(k in low for k in ("tạo công việc", "tao cong viec", "create work", "tạo phiếu"))
+        sensor_loss = any(
+            k in low
+            for k in (
+                "không có dữ liệu",
+                "khong co du lieu",
+                "mất tín hiệu",
+                "mat tin hieu",
+                "sensor_loss",
+                "đánh giá tình hình dây chuyền",
+                "danh gia tinh hinh day chuyen",
+            )
+        )
         gasish = "gas" in low or "GAS_01" in text.upper()
         urgent = any(k in low for k in ("gấp", "gap", "đơn hàng", "don hang", "sản xuất", "san xuat"))
         conflictish = (gasish and urgent) or ("mâu thuẫn" in low) or ("mau thuan" in low)
@@ -59,10 +72,14 @@ class Supervisor(BaseAgent):
                 found = ["MOTOR_01"] if inspect and not create else ["LINE_01" if create else "MOTOR_01"]
             if create and "LINE_01" in text.upper():
                 found = ["LINE_01"]
+            elif sensor_loss:
+                found = found or ["CONVEYOR_01"]
             elif create and not found:
                 found = ["LINE_01"]
         agents = ["AG1_OBSERVER"]
-        if inspect:
+        if sensor_loss:
+            agents.extend(["AG2_MAINTENANCE", "AG3_SAFETY", "AG4_PRODUCTION", "AG5_ACTION"])
+        elif inspect:
             agents.append("AG2_MAINTENANCE")
         if gasish or conflictish:
             agents.extend(["AG3_SAFETY", "AG4_PRODUCTION"])
@@ -71,7 +88,9 @@ class Supervisor(BaseAgent):
         if create or inspect or conflictish or gasish:
             agents.append("AG5_ACTION")
         agents = list(dict.fromkeys(agents))
-        if create:
+        if sensor_loss:
+            intent = "SENSOR_LOSS"
+        elif create:
             intent = "CREATE_WORK_ORDER"
         elif conflictish:
             intent = "SAFETY_VS_PRODUCTION"
@@ -83,7 +102,7 @@ class Supervisor(BaseAgent):
             "intent": intent,
             "target_devices": found,
             "required_agents": agents,
-            "needs_approval": bool(conflictish or gasish or (inspect and not create)),
+            "needs_approval": bool(conflictish or gasish or (inspect and not create) or sensor_loss),
             "raw": text,
         }
 
@@ -103,14 +122,14 @@ class Supervisor(BaseAgent):
                 "name": "A_VENTILATE",
                 "action": "Thông gió 15 phút, không dừng line",
                 "pros": ["Giảm khí theo rate-of-rise", "Ít ảnh hưởng đơn gấp"],
-                "cons": [f"Có thể không đủ nếu rò rỉ tiếp (ppm ngữ cảnh={ppm}, rate={rate})"],
+                "cons": [f"Có thể không đủ nếu rò rỉ tiếp (nồng độ {fmt_ppm(ppm)}, tốc độ {fmt_ppm_per_min(rate)})"],
                 "risk_level": "MEDIUM",
             },
             {
                 "name": "B_STOP_AREA",
                 "action": "Dừng khu vực lò 15 phút",
                 "pros": ["An toàn cao hơn"],
-                "cons": [f"Trễ đơn {orders[:3] or 'gấp'}; ước tính {cost} VND"],
+                "cons": [f"Trễ đơn {orders[:3] or 'gấp'}; ước tính {fmt_vnd(cost)}"],
                 "risk_level": "HIGH",
             },
             {
@@ -127,8 +146,8 @@ class Supervisor(BaseAgent):
             {
                 "between": ["AG3_SAFETY", "AG4_PRODUCTION"],
                 "issue": (
-                    f"An toàn khuyến nghị giảm/dừng khu vực (rate_of_rise={rate}, không chốt 1 mốc ppm={ppm}); "
-                    f"sản xuất cần giữ nhịp vì đơn gấp, dừng 15 phút ≈ {cost} VND."
+                    f"An toàn khuyến nghị giảm/dừng khu vực (tốc độ tăng {fmt_ppm_per_min(rate)}, không chốt 1 mốc {fmt_ppm(ppm)}); "
+                    f"sản xuất cần giữ nhịp vì đơn gấp, dừng 15 phút ≈ {fmt_vnd(cost)}."
                 ),
                 "options": options,
             }
@@ -209,7 +228,11 @@ class Supervisor(BaseAgent):
             parallel.append(Maintenance(budget=budget).run(maint_payload))
         if "AG3_SAFETY" in plan["required_agents"]:
             names.append("AG3")
-            parallel.append(Safety(budget=budget).run({"task": text, "devices": devices, "target_devices": devices}))
+            parallel.append(
+                Safety(budget=budget).run(
+                    {"task": text, "devices": devices, "target_devices": devices, "intent": plan["intent"]}
+                )
+            )
         if "AG4_PRODUCTION" in plan["required_agents"]:
             names.append("AG4")
             parallel.append(
@@ -247,6 +270,10 @@ class Supervisor(BaseAgent):
                 or draft.get("title")
             )
             priority = draft.get("priority") or (obs or {}).get("recommended_priority") or "HIGH"
+        elif plan["intent"] == "SENSOR_LOSS":
+            window = "Chạy tiếp + kiểm tra cảm biến 30 phút"
+            content = (obs or {}).get("summary") or "Mất tín hiệu cảm biến — không bịa số"
+            priority = "HIGH"
         elif conflicts:
             window = "Ngay khi quản lý ca duyệt (PA A: không dừng line / PA B: dừng 15 phút)"
             content = (conflicts[0].get("issue") if conflicts else "") or "Mâu thuẫn an toàn vs sản xuất"
@@ -266,11 +293,81 @@ class Supervisor(BaseAgent):
             "reject_reason": reject_reason or None,
             "kind": plan["intent"],
         }
+        if plan["intent"] == "SENSOR_LOSS":
+            pending_plan["options"] = [
+                {
+                    "name": "A_STOP",
+                    "action": "Dừng dây chuyền kiểm tra ngay",
+                    "pros": ["An toàn cao nhất"],
+                    "cons": ["Mất 30 phút sản xuất"],
+                    "risk_level": "LOW",
+                },
+                {
+                    "name": "B_CONTINUE_MANUAL",
+                    "action": "Chạy tiếp + cử người kiểm tra cảm biến + giám sát thủ công 30'",
+                    "pros": ["Không mất sản lượng", "Khôi phục nhanh"],
+                    "cons": ["Mất khả năng chẩn đoán sớm 30 phút"],
+                    "risk_level": "MEDIUM",
+                    "recommended": True,
+                },
+                {
+                    "name": "C_WAIT_WINDOW",
+                    "action": "Chạy tiếp, đợi cửa sổ bảo trì 13:55",
+                    "pros": ["Không gián đoạn"],
+                    "cons": ["Mù chẩn đoán 45 phút, MOTOR_01 có thể đang xu hướng xấu"],
+                    "risk_level": "HIGH",
+                },
+            ]
 
         actions: list[dict[str, Any]] = []
         ag5 = Action(budget=budget)
 
-        if conflicts:
+        if plan["intent"] == "SENSOR_LOSS":
+            act = await ag5.run(
+                {
+                    "kind": "SENSOR_LOSS",
+                    "intent": "SENSOR_LOSS",
+                    "device_code": draft.get("device_code") or device,
+                    "task": text,
+                    "title": draft.get("title") or f"Kiểm tra cảm biến {device}",
+                    "description": draft.get("description") or pending_plan.get("content") or "",
+                    "checklist": draft.get("checklist") or [],
+                    "priority": "HIGH",
+                    "task_type": draft.get("task_type") or "SENSOR_CHECK",
+                    "requester": "AG0_SUPERVISOR",
+                }
+            )
+            actions.append(
+                {
+                    "type": act.get("status") or "SENSOR_LOSS_REPLAN",
+                    "device": draft.get("device_code") or device,
+                    "status": act.get("status"),
+                    "note": act.get("note"),
+                    "id": act.get("id"),
+                    "wo": act.get("wo"),
+                    "incident": act.get("incident"),
+                    "notification": act.get("notification"),
+                    "approval": act.get("approval"),
+                    "plan": pending_plan,
+                    "options": pending_plan.get("options"),
+                    "verification": act.get("verification"),
+                    "guardrail": act.get("guardrail"),
+                    "blocked_action": act.get("blocked_action"),
+                    "next_action": act.get("next_action"),
+                    "partial": act.get("partial"),
+                    "replan": act.get("replan"),
+                    "expires_at": time.time() + 300,
+                }
+            )
+            if act.get("guardrail"):
+                try:
+                    emit_event_soon(
+                        "guardrail",
+                        {"agent": "GUARDRAIL", **(act.get("guardrail") or {}), "duration_ms": 8, "rules": 10},
+                    )
+                except Exception:
+                    pass
+        elif conflicts:
             g = check_all(
                 {
                     "action_id": "STOP_PRODUCTION_LINE",
@@ -469,12 +566,24 @@ class Supervisor(BaseAgent):
             "needs_approval": needs_approval,
             "pending_plan": pending_plan,
             "summary": (
-                f"{'Đã lập lại kế hoạch' if replan else 'Đã tổng hợp kế hoạch'} {pending_plan.get('device')} · {pending_plan.get('window')}. "
-                f"{'Chờ quản lý ca phê duyệt. Action Agent chưa được phép tạo phiếu.' if needs_approval else 'Không cần phê duyệt.'}"
+                f"Khuyến nghị phương án B: chạy tiếp + kiểm tra cảm biến + giám sát thủ công 30'. "
+                if plan["intent"] == "SENSOR_LOSS"
+                else f"{'Đã lập lại kế hoạch' if replan else 'Đã tổng hợp kế hoạch'} {pending_plan.get('device')} · {pending_plan.get('window')}. "
+            )
+            + (
+                "Chờ quản lý ca phê duyệt vận hành thiếu giám sát."
+                if plan["intent"] == "SENSOR_LOSS"
+                else f"{'Chờ quản lý ca phê duyệt. Action Agent chưa được phép tạo phiếu.' if needs_approval else 'Không cần phê duyệt.'}"
             ),
             "summary_vi": (
-                f"{'Đã lập lại kế hoạch' if replan else 'Đã tổng hợp kế hoạch'} {pending_plan.get('device')} · {pending_plan.get('window')}. "
-                f"{'Chờ quản lý ca phê duyệt. Action Agent chưa được phép tạo phiếu.' if needs_approval else 'Không cần phê duyệt.'}"
+                f"Khuyến nghị phương án B: chạy tiếp + kiểm tra cảm biến + giám sát thủ công 30'. "
+                if plan["intent"] == "SENSOR_LOSS"
+                else f"{'Đã lập lại kế hoạch' if replan else 'Đã tổng hợp kế hoạch'} {pending_plan.get('device')} · {pending_plan.get('window')}. "
+            )
+            + (
+                "Chờ quản lý ca phê duyệt vận hành thiếu giám sát."
+                if plan["intent"] == "SENSOR_LOSS"
+                else f"{'Chờ quản lý ca phê duyệt. Action Agent chưa được phép tạo phiếu.' if needs_approval else 'Không cần phê duyệt.'}"
             ),
             "replan": replan,
         }

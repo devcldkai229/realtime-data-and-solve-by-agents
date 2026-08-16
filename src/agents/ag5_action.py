@@ -45,14 +45,33 @@ class Action(BaseAgent):
             "device_code": device,
             "devices": [device],
             "confidence": float(payload.get("confidence") or 1.0),
+            "task_type": task_type,
+            "freshness_exempt": bool(payload.get("freshness_exempt")),
+            "missing_critical_inputs": list(payload.get("missing_critical_inputs") or []),
         }
         if fr_body.get("age_s") is not None:
             action_ctx["freshness"] = str(fr_body.get("level") or "OFFLINE")
         g = check_all(action_ctx)
         guard = g.as_dict()
         if g.verdict == "VETO":
+            if payload.get("skip_replan") or payload.get("missing_critical_inputs"):
+                return {
+                    "status": "BLOCKED",
+                    "guardrail": guard,
+                    "note": g.explanation,
+                    "verification": None,
+                    "claims": [{"statement": f"Guardrail VETO {g.rule}", "evidence": {"ref": f"guardrail:{g.rule}"}}],
+                }
             return await self._replan(device, key, guard, "guardrail VETO")
         if g.verdict == "REQUIRE_HUMAN" and not payload.get("human_approved"):
+            if payload.get("skip_replan"):
+                return {
+                    "status": "BLOCKED",
+                    "guardrail": guard,
+                    "note": g.explanation,
+                    "verification": None,
+                    "claims": [{"statement": f"Guardrail {g.rule}", "evidence": {"ref": f"guardrail:{g.rule}"}}],
+                }
             ap = await call(
                 "request_approval",
                 self.agent_id,
@@ -267,8 +286,114 @@ class Action(BaseAgent):
             ],
         }
 
+    async def handle_sensor_loss(self, payload: dict[str, Any]) -> dict[str, Any]:
+        device = str(payload.get("device_code") or payload.get("device") or "CONVEYOR_01")
+        blocked = await self.create_work_order_safe(
+            {
+                **payload,
+                "device_code": device,
+                "task_type": "INSPECTION",
+                "title": f"Kiểm tra băng chuyền {device}",
+                "description": "Đánh giá cơ khí băng chuyền (dự kiến — sẽ bị chặn nếu STALE)",
+                "intent": "CREATE_WORK_ORDER",
+                "missing_critical_inputs": ["CONVEYOR_01.load"],
+                "skip_replan": True,
+            }
+        )
+        guard = blocked.get("guardrail") or {}
+        blocked_ok = blocked.get("status") in ("CREATED", "CREATED_RECOVERED", "CREATED_ON_RETRY")
+        if blocked_ok:
+            return blocked
+        inc = await call(
+            "create_incident",
+            self.agent_id,
+            {
+                "device_code": device,
+                "title": f"SENSOR_LOSS {device}",
+                "description": "Mất tín hiệu cảm biến; không dùng giá trị cũ",
+                "type": "SENSOR_LOSS",
+                "idempotency_key": make_key("INCIDENT", device, "SENSOR_LOSS", "", "AG5_ACTION"),
+            },
+        )
+        wo = await self.create_work_order_safe(
+            {
+                "device_code": device,
+                "task_type": "SENSOR_CHECK",
+                "title": payload.get("title") or f"Kiểm tra cảm biến {device}",
+                "description": payload.get("description") or "Nguồn, cáp, gateway, MQTT",
+                "checklist": payload.get("checklist") or [],
+                "priority": "HIGH",
+                "intent": "SENSOR_LOSS",
+                "freshness_exempt": True,
+                "requester": payload.get("requester") or "AG5_ACTION",
+            }
+        )
+        ntf = await call(
+            "send_notification",
+            self.agent_id,
+            {
+                "title": f"Mất tín hiệu {device} — kỹ sư điện",
+                "body": "Cảm biến/gateway, không phải dừng thiết bị nếu MOTOR_01 vẫn kéo tải.",
+                "idempotency_key": make_key("NOTIFY", device, "SENSOR_LOSS", "", "AG5_ACTION"),
+            },
+        )
+        ap = await call(
+            "request_approval",
+            self.agent_id,
+            {
+                "action": "CONTINUE_DEGRADED_MONITORING",
+                "rationale": "Tiếp tục vận hành khi thiếu giám sát CONVEYOR_01; phương án B khuyến nghị.",
+                "device_code": device,
+                "idempotency_key": make_key("APPROVAL", device, "SENSOR_LOSS", "", "AG5_ACTION"),
+            },
+        )
+        return {
+            "status": "REPLAN_SENSOR_LOSS",
+            "replan": True,
+            "partial": True,
+            "blocked_action": {
+                "type": "CREATE_WORK_ORDER",
+                "target": "băng chuyền",
+                "guardrail": guard,
+                "status": blocked.get("status"),
+            },
+            "guardrail": guard,
+            "incident": inc,
+            "wo": wo.get("wo"),
+            "id": wo.get("id"),
+            "verification": wo.get("verification"),
+            "notification": ntf,
+            "approval": ap,
+            "note": (
+                f"Guardrail chặn tạo WO cơ khí ({guard.get('rule')}: {guard.get('verdict')}). "
+                "Re-plan: incident SENSOR_LOSS + WO kiểm tra cảm biến + thông báo kỹ sư điện + xin duyệt chạy tiếp."
+            ),
+            "summary": (
+                f"AG-5 bị {guard.get('rule')} {guard.get('verdict')} khi tạo WO băng chuyền. "
+                f"Đã re-plan: incident {inc.get('id')}, WO cảm biến {wo.get('id')}, notification, approval."
+            ),
+            "summary_vi": (
+                f"AG-5 bị {guard.get('rule')} {guard.get('verdict')} khi tạo WO băng chuyền. "
+                f"Đã re-plan: incident {inc.get('id')}, WO cảm biến {wo.get('id')}, notification, approval."
+            ),
+            "next_action": "Phê duyệt phương án B — chạy tiếp + kiểm tra cảm biến",
+            "claims": [
+                {"statement": "Guardrail chặn WO cơ khí", "evidence": {"ref": "guardrail:R9"}},
+                {"statement": f"Incident SENSOR_LOSS {inc.get('id')}", "evidence": {"ref": inc.get("ref") or "api:/incidents"}},
+                {
+                    "statement": f"WO cảm biến {wo.get('id')}",
+                    "evidence": {"ref": (wo.get("wo") or {}).get("ref") or f"wo:{wo.get('id')}"},
+                },
+            ],
+        }
+
     async def handle(self, payload: dict[str, Any], ctx: AgentContext) -> dict[str, Any]:
         kind = str(payload.get("kind") or payload.get("action") or "CREATE_WORK_ORDER")
+        if kind in ("SENSOR_LOSS", "sensor_loss"):
+            out = await self.handle_sensor_loss(payload)
+            out.setdefault("agent", self.agent_id)
+            out["ts"] = time.time()
+            return out
         if kind in ("REQUEST_APPROVAL", "request_approval"):
             key = payload.get("idempotency_key") or make_key(
                 "APPROVAL",
