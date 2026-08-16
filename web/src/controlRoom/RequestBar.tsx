@@ -10,7 +10,7 @@ export default function RequestBar({
   onSubmit: () => void;
 }) {
   return (
-    <div className="cr-panel" style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 12px" }}>
+    <div className="cr-panel cr-request-bar">
       <input
         value={text}
         onChange={(e) => onChange(e.target.value)}
@@ -20,6 +20,7 @@ export default function RequestBar({
         placeholder="Nhập yêu cầu vận hành bằng tiếng Việt…"
         style={{
           flex: 1,
+            minWidth: 0,
           height: 36,
           border: "1px solid var(--border)",
           borderRadius: 8,
@@ -27,6 +28,7 @@ export default function RequestBar({
           fontFamily: "inherit",
           fontSize: 14,
           color: "var(--ink)",
+          background: "#fff",
         }}
       />
       <button

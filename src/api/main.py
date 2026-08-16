@@ -323,6 +323,13 @@ async def submit_request(body: dict[str, Any] | None = None) -> dict[str, Any]:
     if not text:
         raise HTTPException(400, "text required")
     rid = f"req-{int(time.time() * 1000)}"
+    low = text.lower()
+    if "LINE_01" in text.upper() and any(
+        k in low for k in ("timeout", "không phản hồi", "khong phan hoi", "không còn mới", "khong con moi")
+    ):
+        from factory_api.main import CHAOS
+
+        CHAOS["create_work_order"] = {"mode": "timeout", "until": time.time() + 25, "delay_s": 8}
     ORCH.requests[rid] = {"id": rid, "text": text, "status": "RUNNING", "started_at": time.time()}
     await ws_hub.emit_event("agent.request.start", {"id": rid, "text": text, "status": "RUNNING"})
 

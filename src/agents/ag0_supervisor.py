@@ -66,7 +66,7 @@ class Supervisor(BaseAgent):
             agents.append("AG2_MAINTENANCE")
         if gasish or conflictish:
             agents.extend(["AG3_SAFETY", "AG4_PRODUCTION"])
-        if inspect and not gasish:
+        if inspect and not gasish and not create:
             agents.append("AG4_PRODUCTION")
         if create or inspect or conflictish or gasish:
             agents.append("AG5_ACTION")
@@ -185,7 +185,14 @@ class Supervisor(BaseAgent):
             results.append(obs_res)
         elif "AG1_OBSERVER" in plan["required_agents"]:
             obs = Observer(budget=budget)
-            obs_res = await obs.run({"task": text, "devices": devices})
+            obs_res = await obs.run(
+                {
+                    "task": text,
+                    "devices": devices,
+                    "intent": plan["intent"],
+                    "expand_related": plan["intent"] != "CREATE_WORK_ORDER",
+                }
+            )
             results.append(obs_res)
 
         parallel: list[Any] = []

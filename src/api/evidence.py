@@ -13,6 +13,20 @@ from store.hot_store import get_hot_store
 FACTORY_DEVICES = ("MOTOR_01", "LINE_01", "CONVEYOR_01", "PRESS_01", "GAS_01", "PROBE_01")
 
 
+def _as_epoch_s(value: Any) -> float | None:
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    if n <= 0:
+        return None
+    if n > 1e14:
+        n /= 1_000_000.0
+    elif n > 1e11:
+        n /= 1000.0
+    return n
+
+
 def _client():
     from fastapi.testclient import TestClient
     from factory_api.main import app
@@ -63,7 +77,7 @@ def get_evidence(ref: str) -> dict[str, Any]:
 def _device_evidence(store: Any, parts: list[str]) -> dict[str, Any]:
     code = parts[0]
     metric = parts[1] if len(parts) > 1 else "state"
-    ts = float(parts[2]) if len(parts) > 2 else time.time()
+    ts = _as_epoch_s(parts[2]) if len(parts) > 2 else None
     st = store.get_state(code) or {}
     value = None
     unit = ""
@@ -71,13 +85,16 @@ def _device_evidence(store: Any, parts: list[str]) -> dict[str, Any]:
     if spec and metric in spec.metrics:
         unit = spec.metrics[metric].unit
     if metric not in ("state", "freshness", "history"):
-        value = store.get_at(code, metric, ts)
+        lookup_ts = ts or _as_epoch_s(st.get("ts")) or time.time()
+        value = store.get_at(code, metric, lookup_ts)
         if value is None:
             value = (st.get("metrics") or {}).get(metric)
-    event_time = float(st.get("ts") or ts)
-    ingest_ts = time.time()
+    fr = st.get("freshness") or {}
+    event_time = _as_epoch_s(st.get("ts")) or ts or 0.0
+    ingest_ts = _as_epoch_s(fr.get("ingest_ts")) or event_time
     lag_ms = max(0, int((ingest_ts - event_time) * 1000)) if event_time else 0
-    flags = st.get("quality_flags") or (st.get("freshness") or {}).get("flags") or []
+    ts = ts or event_time
+    flags = st.get("quality_flags") or fr.get("flags") or []
     # Use topic from HotStore (set during ingest), fallback to env var
     topic = st.get("src_topic") or os.environ.get("BTC_MQTT_TOPIC") or ""
     payload = {

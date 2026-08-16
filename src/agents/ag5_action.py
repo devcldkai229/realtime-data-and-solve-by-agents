@@ -179,7 +179,9 @@ class Action(BaseAgent):
                 "idempotency_key": key,
                 "guardrail": guard,
                 "verification": ver.as_dict(),
-                "note": "Tool timeout nhưng đã tạo. Xác nhận bằng truy vấn lại.",
+                "note": "Tool timeout nhưng đã tạo. Xác nhận bằng LIST (idempotency), không tạo phiếu mới.",
+            "summary": f"Timeout create_work_order; LIST thấy {wid}. CREATED_RECOVERED. Không nhân bản.",
+            "summary_vi": f"Timeout create_work_order; LIST thấy {wid}. CREATED_RECOVERED. Không nhân bản.",
                 "claims": [{"statement": f"WO recovered {wid}", "evidence": {"ref": listed.get("ref")}}],
             }
         retry = await call("create_work_order", self.agent_id, args, timeout_s=10.0)
@@ -195,7 +197,9 @@ class Action(BaseAgent):
                     "id": wo.get("id"),
                     "guardrail": guard,
                     "verification": ver.as_dict(),
-                    "note": "Timeout lần 1; lần 2 xác nhận đã có bản ghi.",
+                    "note": "Timeout lần 1; LIST xác nhận đã có bản ghi. Không tạo trùng.",
+                    "summary": f"Timeout rồi LIST-before-retry: {wo.get('id')}. CREATED_ON_RETRY.",
+                    "summary_vi": f"Timeout rồi LIST-before-retry: {wo.get('id')}. CREATED_ON_RETRY.",
                     "claims": [{"statement": "retry recovered", "evidence": {"ref": listed2.get("ref")}}],
                 }
             return {
@@ -218,7 +222,9 @@ class Action(BaseAgent):
             "idempotency_key": key,
             "guardrail": guard,
             "verification": ver.as_dict(),
-            "note": "Timeout lần 1; tạo thành công khi thử lại cùng key.",
+            "note": "Timeout lần 1; tạo thành công khi thử lại cùng idempotency_key.",
+            "summary": f"Timeout lần 1; retry cùng key tạo {wid}. CREATED_ON_RETRY. Xác thực {ver.status}.",
+            "summary_vi": f"Timeout lần 1; retry cùng key tạo {wid}. CREATED_ON_RETRY. Xác thực {ver.status}.",
             "claims": [{"statement": f"WO {wid}", "evidence": {"ref": retry.get("ref") or f"wo:{wid}"}}],
         }
 

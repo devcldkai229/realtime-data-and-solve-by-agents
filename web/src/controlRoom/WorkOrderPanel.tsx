@@ -121,10 +121,11 @@ function WorkOrderCard({
           onClick={() => void toggle()}
           style={{
             marginTop: 8,
-            border: "1px solid var(--border)",
-            background: "#fff",
+            border: "1px solid var(--primary)",
+            background: "var(--primary)",
+            color: "#fff",
             borderRadius: 8,
-            padding: "6px 10px",
+            padding: "6px 12px",
             cursor: "pointer",
             fontWeight: 600,
             fontSize: 12,
@@ -215,16 +216,26 @@ export default function WorkOrderPanel({
   onRef: (ref: string) => void;
 }) {
   const list = (actions || []).filter((a) => !String(a.type || a.kind || "").includes("APPROVAL"));
+  const seen = new Set<string>();
+  const uniq = list.filter((a) => {
+    const id = String(a.id || (a.wo as { id?: string } | undefined)?.id || "");
+    if (!id) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
   return (
-    <div className="cr-panel" style={{ padding: 10, height: "100%", overflow: "auto" }}>
-      <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>⑹ Công việc & sự cố</div>
-      {!list.length ? (
-        <p className="cr-muted" style={{ fontSize: 12 }}>
-          Chưa có lệnh.
-        </p>
-      ) : (
-        list.map((a, i) => <WorkOrderCard key={String(a.id || i)} a={a} plan={plan} onRef={onRef} />)
-      )}
+    <div className="cr-panel" style={{ padding: 10 }}>
+      <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8, flex: "0 0 auto" }}>⑹ Công việc & sự cố</div>
+      <div className="cr-scroll-body">
+        {!uniq.length ? (
+          <p className="cr-muted" style={{ fontSize: 12 }}>
+            Chưa có lệnh.
+          </p>
+        ) : (
+          uniq.map((a, i) => <WorkOrderCard key={String(a.id || i)} a={a} plan={plan} onRef={onRef} />)
+        )}
+      </div>
     </div>
   );
 }

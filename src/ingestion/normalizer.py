@@ -143,6 +143,7 @@ def _persist_hot(hot_store: HotStore, rec: Any, derive_engine: DeriveEngine | No
     flags = list(getattr(getattr(rec, "quality", None), "flags", None) or [])
     freshness["flags"] = flags
     freshness["quality_ratio"] = round(max(0.0, 1.0 - 0.12 * len(flags)), 2)
+    freshness["ingest_ts"] = float(getattr(rec, "ingestion_ts", 0.0) or 0.0)
     src_topic = meta.get("src_topic") or ""
     hot_store.set_state(rec.entity_id, metrics, rec.event_time, freshness, src_topic=src_topic)
     for name, val in metrics.items():

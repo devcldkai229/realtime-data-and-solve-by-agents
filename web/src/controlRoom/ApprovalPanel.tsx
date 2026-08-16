@@ -67,7 +67,7 @@ export default function ApprovalPanel({
 
   if (!visible) {
     return (
-      <div className="cr-panel" style={{ padding: 10, height: "100%" }}>
+      <div className="cr-panel" style={{ padding: 10, height: "100%", minHeight: 0, overflow: "auto" }}>
         <div style={{ fontWeight: 600, fontSize: 13 }}>Phê duyệt hành động</div>
         <p className="cr-muted" style={{ fontSize: 12 }}>
           Chưa có kế hoạch chờ duyệt.
@@ -83,7 +83,7 @@ export default function ApprovalPanel({
   const showOptions = options.length > 1;
 
   return (
-    <div className="cr-panel" style={{ padding: 12, height: "100%", overflow: "auto", background: "#fff8ec" }}>
+    <div className="cr-panel" style={{ padding: 12, height: "100%", minHeight: 0, overflow: "auto", background: "#fff8ec" }}>
       <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 8 }}>Phê duyệt hành động</div>
       {waiting ? (
         <div style={{ fontSize: 12, color: "var(--warn)", marginBottom: 8 }}>

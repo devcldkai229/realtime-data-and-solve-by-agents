@@ -29,6 +29,7 @@ class Maintenance(BaseAgent):
     async def handle(self, payload: dict[str, Any], ctx: AgentContext) -> dict[str, Any]:
         devices = list(payload.get("devices") or payload.get("target_devices") or ["MOTOR_01"])
         code = devices[0]
+        intent = str(payload.get("intent") or "")
         observer = payload.get("observer") or {}
         obs_row = next((d for d in (observer.get("devices") or []) if d.get("device_code") == code), {}) or {}
         metrics = obs_row.get("metrics") or {}
@@ -56,28 +57,55 @@ class Maintenance(BaseAgent):
         shaky = (vib is not None and float(vib) >= 2.5) or "IMPOSSIBLE_RATE" in flags
         if shaky or hot:
             priority = "HIGH"
-        content = []
-        if shaky:
-            content.append("Bảo dưỡng vòng bi trục động cơ, kiểm tra độ đồng tâm khớp nối")
-        if hot:
-            content.append("Tra mỡ chịu nhiệt, kiểm tra nhiệt stator")
-        if not content:
-            content.append("Kiểm tra định kỳ ISO 10816 và đo dòng/nhiệt")
-        checklist = [
-            dict(ISO_VIB_EXPECTED),
-            {
-                "step": "Bảo dưỡng vòng bi / tra mỡ",
-                "text": "; ".join(content),
-                "expected": "Rung ≤ 2.8 mm/s; nhiệt không tăng tiếp sau tra mỡ",
-                "source": "IoT Observer + ISO 10816",
-            },
-            {
-                "step": "Đối chiếu lịch sử bảo trì",
-                "text": "Xem lần sửa gần nhất và phụ tùng còn tồn",
-                "expected": hit_text or "Có biên bản bảo trì trong 6 tháng",
-                "source": "manual/maintenance_history",
-            },
-        ]
+        electrical = code.startswith("LINE_")
+        content: list[str] = []
+        if electrical:
+            content.append("Kiểm tra điện áp/dòng LINE, đối chiếu timestamp/freshness")
+            content.append("Nếu dữ liệu STALE hoặc Tool timeout: LIST work order trước khi retry, không tạo trùng")
+        else:
+            if shaky:
+                content.append("Bảo dưỡng vòng bi trục động cơ, kiểm tra độ đồng tâm khớp nối")
+            if hot:
+                content.append("Tra mỡ chịu nhiệt, kiểm tra nhiệt stator")
+            if not content:
+                content.append("Kiểm tra định kỳ ISO 10816 và đo dòng/nhiệt")
+        if electrical:
+            checklist = [
+                {
+                    "step": "Đối chiếu freshness LINE_01",
+                    "text": "Đọc voltage/current và age_s từ HotStore; không dùng số bịa",
+                    "expected": "FRESH hoặc AGING; nếu STALE/OFFLINE ghi rõ không làm căn cứ chính",
+                    "source": "IoT Observer get_data_freshness",
+                },
+                {
+                    "step": "An toàn điện / LOTO",
+                    "text": "; ".join(content),
+                    "expected": "Khóa nguồn trước khi mở tủ; đo cách điện sau khi cô lập",
+                    "source": "manual LINE_01",
+                },
+                {
+                    "step": "Xử lý Tool không phản hồi",
+                    "text": "Nếu create_work_order timeout: list_work_orders theo idempotency_key rồi mới retry",
+                    "expected": "CREATED_RECOVERED / CREATED_ON_RETRY / FAILED+partial — không nhân bản phiếu",
+                    "source": "AG5 idempotency",
+                },
+            ]
+        else:
+            checklist = [
+                dict(ISO_VIB_EXPECTED),
+                {
+                    "step": "Bảo dưỡng vòng bi / tra mỡ",
+                    "text": "; ".join(content),
+                    "expected": "Rung ≤ 2.8 mm/s; nhiệt không tăng tiếp sau tra mỡ",
+                    "source": "IoT Observer + ISO 10816",
+                },
+                {
+                    "step": "Đối chiếu lịch sử bảo trì",
+                    "text": "Xem lần sửa gần nhất và phụ tùng còn tồn",
+                    "expected": hit_text or "Có biên bản bảo trì trong 6 tháng",
+                    "source": "manual/maintenance_history",
+                },
+            ]
         claims = [
             {
                 "statement": f"Lịch sử bảo trì {code}",

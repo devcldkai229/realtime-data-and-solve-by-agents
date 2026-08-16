@@ -35,7 +35,7 @@ export default function DemoControlBar({
     <div
       style={{
         position: "fixed",
-        right: 16,
+        left: 16,
         bottom: 16,
         zIndex: 30,
         display: "flex",

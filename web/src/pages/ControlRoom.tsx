@@ -99,8 +99,8 @@ export default function ControlRoomPage() {
       <FreshnessBar snap={snap} />
       <KpiRow snap={snap} />
       <RequestBar text={text} status={ar?.status} onChange={setText} onSubmit={() => submitText(text)} />
-      <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1fr", gap: 10, minHeight: 0 }}>
-        <div className="cr-panel" style={{ display: "flex", flexDirection: "column", minHeight: 0, overflow: "auto" }}>
+      <div className="cr-main-split">
+        <div className="cr-panel" style={{ display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "auto" }}>
           <div style={{ fontWeight: 600, fontSize: 13, padding: "10px 12px 0" }}>⑴ {snap.ui.line_name}</div>
           <LineDiagram snap={snap} selected={selected} onSelect={setSelected} />
           <DeviceTabs snap={snap} selected={selected} onSelect={setSelected} />
@@ -108,7 +108,7 @@ export default function ControlRoomPage() {
           <DeviceDetail snap={snap} selected={selected} series={series} />
           <CrossDeviceCard items={snap.cross_device} />
         </div>
-        <div style={{ display: "grid", gridTemplateRows: "1.4fr 1.3fr 1.1fr 1fr", gap: 8, minHeight: 0 }}>
+        <div className="cr-right-col">
           <StreamPanel snap={snap} selected={selected} series={series} />
           <AgentTracePanel
             turns={(ar?.trace?.turns || []) as never}
@@ -136,8 +136,10 @@ export default function ControlRoomPage() {
         </div>
       </div>
       <FooterBar snap={snap} />
-      <DemoControlBar onScenario={setText} onSubmitText={submitText} />
-      <EvidenceModal data={evidence} onClose={() => setEvidence(null)} />
+      <div className="cr-float">
+        <DemoControlBar onScenario={setText} onSubmitText={submitText} />
+        <EvidenceModal data={evidence} onClose={() => setEvidence(null)} />
+      </div>
     </div>
   );
 }

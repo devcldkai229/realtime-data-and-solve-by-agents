@@ -78,18 +78,21 @@ export default function AgentTracePanel({
   startedAt?: number;
   onRef: (ref: string) => void;
 }) {
-  const scoped = (turns || []).filter((t) => !requestId || !t.request_id || t.request_id === requestId);
+  const scoped = (turns || []).filter((t) => {
+    if (!requestId) return true;
+    return String(t.request_id || "") === requestId;
+  });
   const rows = groupTurns(scoped);
   const agents = new Set(rows.map((r) => r.agent).filter(Boolean));
   const elapsed = budget?.elapsed_ms != null ? budget.elapsed_ms / 1000 : startedAt ? Date.now() / 1000 - startedAt : 0;
   const allClaims = claims.length ? claims : rows.flatMap((r) => r.claims || []);
 
   return (
-    <div className="cr-panel" style={{ padding: 10, height: "100%", overflow: "auto", fontSize: 12 }}>
+    <div className="cr-panel" style={{ padding: 10, height: "100%", minHeight: 0, overflow: "auto", fontSize: 12 }}>
       <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Luồng suy nghĩ AI</div>
       {text ? (
         <div style={{ margin: "0 0 10px", borderLeft: "3px solid #2563a8", paddingLeft: 8 }}>
-          <span className="cr-mono cr-muted">{clock()}</span> 💻 User: “{text}”
+          <span className="cr-mono cr-muted">{clock(startedAt || rows[0]?.ts)}</span> 💻 User: “{text}”
         </div>
       ) : null}
 

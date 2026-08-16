@@ -28,14 +28,15 @@ export default function DeviceTabs({
             style={{
               border: `1px solid ${on ? "var(--primary)" : "var(--border)"}`,
               background: on ? "#eef4fb" : "#fff",
+              color: "var(--ink)",
               borderRadius: 8,
-              padding: on ? "8px 12px" : "3px 7px",
+              padding: "6px 10px",
               cursor: "pointer",
-              fontSize: on ? 12 : 10,
+              fontSize: 12,
               fontWeight: on ? 700 : 500,
-              transform: on ? "scale(1.04)" : "scale(0.92)",
               boxShadow: hl || on ? "0 0 0 1px var(--primary)" : undefined,
-              opacity: on ? 1 : 0.55,
+              opacity: 1,
+              whiteSpace: "nowrap",
             }}
           >
             <span

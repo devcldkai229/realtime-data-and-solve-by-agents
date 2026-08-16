@@ -146,7 +146,7 @@ export default function StreamPanel({
   }, [data]);
 
   return (
-    <div className="cr-panel" style={{ padding: 10, height: "100%", minHeight: 0, display: "flex", flexDirection: "column" }}>
+    <div className="cr-panel" style={{ padding: 10, height: "100%", minHeight: 0, overflow: "auto", display: "flex", flexDirection: "column" }}>
       <div style={{ display: "flex", alignItems: "center", marginBottom: 4 }}>
         <div style={{ fontWeight: 600, fontSize: 13 }}>⑶ Xử lý dòng dữ liệu</div>
         <button
@@ -166,7 +166,7 @@ export default function StreamPanel({
           Dữ liệu Tổng Hợp Thực
         </button>
       </div>
-      <div style={{ flex: 1, minHeight: 120 }}>
+      <div style={{ flex: "1 1 auto", minHeight: 120, maxHeight: 200, height: 160 }}>
         <Chart ref={chartRef as never} type="line" data={data} options={options} />
       </div>
     </div>

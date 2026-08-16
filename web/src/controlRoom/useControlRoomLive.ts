@@ -9,6 +9,13 @@ export type SeriesPt = {
   tumbling: number | null;
 };
 
+function toEpochSec(ts?: number | null): number | null {
+  if (ts == null || !Number.isFinite(ts) || ts <= 0) return null;
+  if (ts > 1e14) return ts / 1_000_000;
+  if (ts > 1e11) return ts / 1000;
+  return ts;
+}
+
 export function classifyAge(ageS: number, intervalS = 1): string {
   const interval = intervalS > 0 ? intervalS : 1;
   if (!Number.isFinite(ageS) || ageS > 60 * interval) return "OFFLINE";
@@ -50,6 +57,53 @@ function proto() {
   return location.protocol === "https:" ? "wss" : "ws";
 }
 
+function openLiveSocket(
+  path: string,
+  handlers: {
+    onOpen?: (ws: WebSocket) => void;
+    onMessage: (ev: MessageEvent) => void;
+  },
+) {
+  let cancelled = false;
+  let ws: WebSocket | null = null;
+  let retry = 0;
+  const connect = () => {
+    if (cancelled) return;
+    const sock = new WebSocket(`${proto()}://${location.host}${path}`);
+    ws = sock;
+    sock.onopen = () => {
+      if (cancelled) {
+        sock.close();
+        return;
+      }
+      handlers.onOpen?.(sock);
+    };
+    sock.onmessage = (ev) => {
+      if (sock.bufferedAmount > 1_000_000) return;
+      handlers.onMessage(ev);
+    };
+    sock.onclose = () => {
+      if (cancelled) return;
+      retry = window.setTimeout(connect, 1500);
+    };
+    sock.onerror = () => {
+      /* onclose follows; avoid uncaught console noise */
+    };
+  };
+  connect();
+  return {
+    get current() {
+      return ws;
+    },
+    close() {
+      cancelled = true;
+      window.clearTimeout(retry);
+      if (ws && ws.readyState < 2) ws.close();
+      ws = null;
+    },
+  };
+}
+
 export function useControlRoomLive(selected: string) {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -60,6 +114,8 @@ export function useControlRoomLive(selected: string) {
   const pendingEv = useRef<Record<string, unknown>[]>([]);
   const raf = useRef(0);
   const telWs = useRef<WebSocket | null>(null);
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
 
   useEffect(() => {
     fetchSnapshot().then(setSnap);
@@ -167,9 +223,8 @@ export function useControlRoomLive(selected: string) {
           }
           if (typ === "agent.turn" || typ === "agent.tool" || typ === "guardrail") {
             const evRid = String(ev.request_id || "");
-            if (!evRid || !ar.id || evRid === ar.id) {
-              turns.push({ ...ev, type: typ });
-            }
+            if (evRid && ar.id && evRid !== ar.id) continue;
+            turns.push({ ...ev, type: typ });
           }
           if (typ === "approval" || typ === "work_order") {
             actions.push(((ev.action as Record<string, unknown>) || ev) as Record<string, unknown>);
@@ -208,24 +263,24 @@ export function useControlRoomLive(selected: string) {
   };
 
   useEffect(() => {
-    const ws = new WebSocket(`${proto()}://${location.host}/ws/telemetry`);
-    telWs.current = ws;
-    ws.onopen = () => ws.send(JSON.stringify({ subscribe: [selected] }));
-    ws.onmessage = (ev) => {
-      if (ws.bufferedAmount > 1_000_000) return;
-      try {
-        pendingTel.current = JSON.parse(ev.data) as TelTick;
-      } catch {
-        return;
-      }
-      schedule();
-    };
+    const live = openLiveSocket("/ws/telemetry", {
+      onOpen: (ws) => {
+        telWs.current = ws;
+        ws.send(JSON.stringify({ subscribe: [selectedRef.current] }));
+      },
+      onMessage: (ev) => {
+        try {
+          pendingTel.current = JSON.parse(ev.data) as TelTick;
+        } catch {
+          return;
+        }
+        schedule();
+      },
+    });
     return () => {
-      ws.close();
+      live.close();
       telWs.current = null;
     };
-    // selected subscribe handled below
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -236,17 +291,17 @@ export function useControlRoomLive(selected: string) {
   }, [selected]);
 
   useEffect(() => {
-    const ws = new WebSocket(`${proto()}://${location.host}/ws/events`);
-    ws.onmessage = (ev) => {
-      if (ws.bufferedAmount > 1_000_000) return;
-      try {
-        pendingEv.current.push(JSON.parse(ev.data));
-      } catch {
-        return;
-      }
-      schedule();
-    };
-    return () => ws.close();
+    const live = openLiveSocket("/ws/events", {
+      onMessage: (ev) => {
+        try {
+          pendingEv.current.push(JSON.parse(ev.data));
+        } catch {
+          return;
+        }
+        schedule();
+      },
+    });
+    return () => live.close();
   }, []);
 
   const liveSnap = useMemo(() => {
@@ -255,7 +310,7 @@ export function useControlRoomLive(selected: string) {
     const devices = { ...snap.devices };
     for (const code of Object.keys(devices)) {
       const seen = lastSeenRef.current[code];
-      const last = seen?.ts || devices[code].last_seen;
+      const last = toEpochSec(seen?.ts || devices[code].last_seen);
       const interval = seen?.interval || devices[code].expected_interval_s || 1;
       if (last) {
         const age = Math.max(0, now - last);

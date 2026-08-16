@@ -1,12 +1,21 @@
+function toEpochMs(ts?: number) {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return 0;
+  if (ts > 1e14) return ts / 1000;
+  if (ts > 1e11) return ts;
+  return ts * 1000;
+}
+
 function fmtTs(ts?: number) {
-  if (!ts) return "—";
-  const d = new Date(ts * 1000);
+  const ms = toEpochMs(ts);
+  if (!ms) return "—";
+  const d = new Date(ms);
   return d.toLocaleString("vi-VN") + "." + String(d.getMilliseconds()).padStart(3, "0");
 }
 
 function fmtClock(ts?: number) {
-  if (!ts) return "—";
-  const d = new Date(ts * 1000);
+  const ms = toEpochMs(ts);
+  if (!ms) return "—";
+  const d = new Date(ms);
   return d.toLocaleTimeString("vi-VN", { hour12: false }) + "." + String(d.getMilliseconds()).padStart(3, "0");
 }
 
@@ -40,7 +49,7 @@ export default function EvidenceModal({
           <button
             type="button"
             onClick={onClose}
-            style={{ border: "1px solid var(--border)", background: "#fff", borderRadius: 8, cursor: "pointer" }}
+            style={{ border: "1px solid var(--border)", background: "#fff", color: "var(--ink)", borderRadius: 8, cursor: "pointer" }}
           >
             Đóng
           </button>

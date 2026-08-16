@@ -54,7 +54,9 @@ class Observer(BaseAgent):
         if not devices:
             listed = await call("list_devices", self.agent_id, {})
             devices = [d.get("code") for d in (listed.get("devices") or []) if d.get("code")]
-        devices = _related(devices)
+        primary = list(devices)
+        if payload.get("expand_related", True):
+            devices = _related(devices)
         rows: list[dict[str, Any]] = []
         claims: list[dict[str, Any]] = []
         observations: list[str] = []
@@ -167,8 +169,25 @@ class Observer(BaseAgent):
             quality_note += " STALE/OFFLINE: " + "; ".join(stale) + "."
         if missing:
             quality_note += " Thiếu dữ liệu: " + ", ".join(missing) + "."
+        focus = next((r for r in rows if r.get("device_code") in (primary or devices[:1])), rows[0] if rows else None)
+        intent = str(payload.get("intent") or "")
         gas_row = next((r for r in rows if r.get("device_code") == "GAS_01" and (r.get("metrics") or {}).get("gas") is not None), None)
-        if gas_row:
+        if intent == "CREATE_WORK_ORDER" and focus:
+            code = str(focus.get("device_code") or "")
+            fr = focus.get("freshness") or {}
+            age = fr.get("age_s")
+            ts = focus.get("ts")
+            mets = focus.get("metrics") or {}
+            bits = [f"{k}={v}" for k, v in list(mets.items())[:4]]
+            age_s = f"{float(age):.1f}s" if age is not None else "không có age"
+            ts_s = str(ts) if ts else "không có timestamp"
+            summary = (
+                f"{code} freshness={fr.get('level') or 'OFFLINE'}, age={age_s}, event_time={ts_s}. "
+                + (f"Đo lường: {'; '.join(bits)}. " if bits else "Không có metric. ")
+                + ("Dữ liệu STALE/OFFLINE — không dùng làm căn cứ chính. " if str(fr.get("level")) in ("STALE", "OFFLINE") else "")
+                + "Không bịa số; mọi giá trị lấy từ HotStore."
+            )
+        elif gas_row:
             g = (gas_row.get("metrics") or {}).get("gas")
             lv = (gas_row.get("freshness") or {}).get("level")
             pct = gas_row.get("gas_trend_pct_5m")

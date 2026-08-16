@@ -37,7 +37,7 @@ export default function LineDiagram({
   const focusing = targets.length > 0 && snap.active_request?.status === "RUNNING";
 
   return (
-    <svg viewBox="0 0 900 200" width="100%" height="200" role="img" aria-label={snap.ui.line_name}>
+    <svg viewBox="0 0 900 200" width="100%" height="160" role="img" aria-label={snap.ui.line_name}>
       <defs>
         <pattern id="cr-hatch" width="6" height="6" patternUnits="userSpaceOnUse">
           <path d="M0 6 L6 0" stroke="#8b95a1" strokeWidth="1" />
