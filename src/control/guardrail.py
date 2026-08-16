@@ -224,5 +224,13 @@ def check_all(action: dict[str, Any], context: dict[str, Any] | None = None) -> 
             return _v("VETO", "R9_DATA_FRESHNESS", f"{code} is OFFLINE")
         if level == "STALE":
             return _v("REQUIRE_HUMAN", "R9_DATA_FRESHNESS", f"{code} is STALE")
+        
+        # Check cascade: upstream device failures
+        effective = str(nested.get("effective_level") or ctx.get(f"{code}.effective_level") or "")
+        upstream_issues = nested.get("upstream_issues") or ctx.get(f"{code}.upstream_issues") or []
+        if "OFFLINE" in effective or any("OFFLINE" in str(u) for u in upstream_issues):
+            return _v("VETO", "R10_CASCADE_FAILURE", f"{code} upstream is OFFLINE: {upstream_issues}")
+        if "STALE" in effective or any("STALE" in str(u) for u in upstream_issues):
+            return _v("REQUIRE_HUMAN", "R10_CASCADE_FAILURE", f"{code} upstream is STALE: {upstream_issues}")
 
     return _v("ALLOW", "OK", "ok")

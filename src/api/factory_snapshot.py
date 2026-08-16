@@ -181,6 +181,9 @@ def _device_block(code: str, spec: Any, st: dict[str, Any], derived: dict[str, A
         "related_devices": spec.related_devices,
         "last_seen": float(st.get("ts") or 0.0) or None,
         "expected_interval_s": float(getattr(spec, "expected_interval_s", 1.0) or 1.0),
+        "quality_flags": list(fr.get("flags") or []),
+        "quality_ratio": fr.get("quality_ratio"),
+        "data_status": "CLEAN" if has_real_data and not (fr.get("flags") or []) else ("FLAGGED" if fr.get("flags") else "NO_DATA"),
     }
 
 
@@ -293,6 +296,21 @@ def build_snapshot(active_request: dict[str, Any] | None = None) -> dict[str, An
     coh = _derived_num(hot.get_derived("PRESS_01") or {}, "furnace_coherence")
 
     derived_map = {code: hot.get_derived(code) or {} for code in devices}
+    
+    # Cascade failure analysis
+    from common.cascade import analyze_cascade, detect_anomalies
+    device_states = {code: hot.get_state(code) or {} for code in devices}
+    cascade = analyze_cascade(device_states, reg)
+    anomalies = detect_anomalies(device_states)
+    
+    # Add cascade info to each device block
+    for code, result in cascade.items():
+        if code in devices:
+            devices[code]["cascade"] = result.to_dict()
+            if result.is_degraded:
+                devices[code]["freshness"]["effective_level"] = result.effective_level
+                devices[code]["freshness"]["upstream_issues"] = result.upstream_issues
+    
     risk_blob = ops_risk(devices, derived_map)
 
     host = os.environ.get("BTC_MQTT_HOST") or "localhost"
@@ -338,9 +356,23 @@ def build_snapshot(active_request: dict[str, Any] | None = None) -> dict[str, An
         },
         "devices": devices,
         "cross_device": _cross_device_metrics(ratio, gap, coh, hot),
+        "cascade_anomalies": anomalies,
         "active_request": active_request,
-        "system_status": {"ok": True, "text": "Hoạt động bình thường"},
+        "system_status": _system_status(devices, anomalies),
     }
+
+
+def _system_status(devices: dict[str, Any], anomalies: list[dict[str, Any]]) -> dict[str, Any]:
+    offline_count = sum(1 for d in devices.values() if (d.get("freshness") or {}).get("level") == "OFFLINE")
+    degraded_count = sum(1 for d in devices.values() if (d.get("cascade") or {}).get("is_degraded"))
+    
+    if offline_count > 0:
+        return {"ok": False, "text": f"{offline_count} device(s) OFFLINE"}
+    if degraded_count > 0:
+        return {"ok": False, "text": f"{degraded_count} device(s) DEGRADED (upstream failure)"}
+    if anomalies:
+        return {"ok": False, "text": f"{len(anomalies)} anomaly detected in chain"}
+    return {"ok": True, "text": "All systems operational"}
 
 
 def _series_pts(hot: Any, code: str, metric: str, seconds: float) -> list[dict[str, float]]:

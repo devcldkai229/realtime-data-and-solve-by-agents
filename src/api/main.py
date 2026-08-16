@@ -175,6 +175,7 @@ def ops_snapshot() -> dict[str, Any]:
             "agent_results": result.get("agent_results") or [],
             "budget": result.get("budget"),
             "needs_approval": bool((result.get("final_plan") or {}).get("needs_approval") or result.get("needs_approval")),
+            "pending_plan": result.get("pending_plan"),
         }
     return build_snapshot(active)
 
@@ -324,7 +325,8 @@ async def submit_request(body: dict[str, Any] | None = None) -> dict[str, Any]:
     async def _run() -> None:
         try:
             out = await ORCH.submit(text, request_id=rid)
-            await ws_hub.emit_event("agent.request.done", {"id": rid, "result": out})
+            rec = ORCH.requests.get(rid) or {}
+            await ws_hub.emit_event("agent.request.done", {"id": rid, "status": rec.get("status"), "result": out})
         except Exception as e:
             rec = ORCH.requests.get(rid) or {}
             rec["status"] = "ERROR"
@@ -376,6 +378,119 @@ def get_request_trace(rid: str) -> dict[str, Any]:
     return _trace_payload(rec)
 
 
+@app.post("/requests/{rid}/decide")
+async def decide_request(rid: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Shift manager decide: then AG5 creates+verifies work order if the plan was pending."""
+    from agents.ag5_action import Action
+    from agents.orchestrator import ORCH
+
+    rec = ORCH.requests.get(rid)
+    if not rec:
+        raise HTTPException(404, "request not found")
+    payload = body or {}
+    decision = str(payload.get("decision") or "APPROVED").upper()
+    result = rec.get("result") or {}
+    actions = list(result.get("actions") or [])
+    approval_act = next((a for a in actions if a.get("type") == "REQUEST_APPROVAL"), None)
+    ap = (approval_act or {}).get("approval") or {}
+    aid = ap.get("id")
+    if aid:
+        from control.approval import decide_approval
+
+        try:
+            decide_approval(str(aid), decision, by=str(payload.get("by") or "shift_manager"))
+        except Exception:
+            pass
+    if decision != "APPROVED":
+        from agents.ag0_supervisor import Supervisor
+        from agents.base import TRACES
+        from agents.budget import Budget
+        from agents.ctx import CURRENT_REQUEST_ID
+
+        reason = str(payload.get("reason") or payload.get("reject_reason") or "")
+        window = str(payload.get("window") or payload.get("preferred_window") or "").strip()
+        if not window:
+            window = "17:00–17:30 (sau ca)"
+        prev = rec.get("result") or {}
+        obs = next((a for a in (prev.get("agent_results") or []) if a.get("agent") == "AG1_OBSERVER"), None)
+        token = CURRENT_REQUEST_ID.set(rid)
+        try:
+            out = await Supervisor(budget=Budget()).run(
+                {
+                    "task": rec.get("text") or "",
+                    "replan": True,
+                    "reject_reason": reason or f"Đổi lịch sang {window}",
+                    "preferred_window": window,
+                    "observer": obs,
+                }
+            )
+        finally:
+            CURRENT_REQUEST_ID.reset(token)
+        rec["result"] = out
+        rec["status"] = "PENDING_APPROVAL" if out.get("needs_approval") else "DONE"
+        rec["traces"] = list(TRACES[-40:])
+        await ws_hub.emit_event("agent.request.done", {"id": rid, "status": rec["status"], "result": out})
+        return rec
+    pending = (approval_act or {}).get("pending_work_order") or result.get("pending_plan") or {}
+    plan = result.get("pending_plan") or (approval_act or {}).get("plan") or {}
+    wo = await Action().run(
+        {
+            "kind": "CREATE_WORK_ORDER",
+            "intent": "CREATE_WORK_ORDER",
+            "device_code": pending.get("device_code") or pending.get("device") or plan.get("device") or "MOTOR_01",
+            "task_type": pending.get("task_type") or "INSPECTION",
+            "priority": pending.get("priority") or plan.get("priority") or "HIGH",
+            "title": pending.get("title") or f"Kiểm tra {pending.get('device_code') or pending.get('device') or plan.get('device')}",
+            "description": pending.get("description") or plan.get("content") or "",
+            "content": plan.get("content"),
+            "window": plan.get("window") or pending.get("window") or "",
+            "checklist": pending.get("checklist") or [],
+            "estimated_duration_min": pending.get("estimated_duration_min"),
+            "required_parts": pending.get("required_parts") or [],
+            "shift_id": pending.get("shift_id") or "",
+            "requester": "shift_manager",
+            "human_approved": True,
+        }
+    )
+    created = dict(wo.get("wo") or {})
+    if plan:
+        created.setdefault("description", plan.get("content") or created.get("description"))
+        created.setdefault("window", plan.get("window"))
+        created.setdefault("checklist", pending.get("checklist") or created.get("checklist") or [])
+    wo_action = {
+        "type": "CREATE_WORK_ORDER",
+        "device": pending.get("device_code") or pending.get("device") or plan.get("device"),
+        "status": wo.get("status"),
+        "note": wo.get("note"),
+        "id": wo.get("id"),
+        "wo": created,
+        "plan": plan,
+        "verification": wo.get("verification"),
+        "guardrail": wo.get("guardrail"),
+        "partial": wo.get("partial"),
+        "replan": wo.get("replan"),
+    }
+    actions = [a for a in actions if a.get("type") != "CREATE_WORK_ORDER"] + [wo_action]
+    result["actions"] = actions
+    rec["result"] = result
+    rec["status"] = "DONE"
+    await ws_hub.emit_event(
+        "agent.turn",
+        {
+            "agent": "AG5_ACTION",
+            "summary": (
+                f"Đã tạo phiếu {wo.get('id')}. Xác thực: {(wo.get('verification') or {}).get('status')} "
+                f"thiết bị={pending.get('device_code') or pending.get('device')} trạng thái OPEN."
+            ),
+            "duration_s": 0.0,
+            "model": "deterministic",
+        },
+    )
+    await ws_hub.emit_event("work_order", {"action": wo_action, "request_id": rid})
+    await ws_hub.emit_event("agent.request.done", {"id": rid, "status": "DONE", "result": result})
+    return rec
+
+
 def _trace_payload(rec: dict[str, Any]) -> dict[str, Any]:
     result = rec.get("result") or {}
     turns = rec.get("traces") or []
@@ -400,23 +515,17 @@ def evidence_ref(ref: str) -> dict[str, Any]:
 
 @app.post("/demo/chaos")
 def demo_chaos(body: dict[str, Any] | None = None) -> dict[str, Any]:
-    import urllib.request
+    import time as _time
 
-    payload = json.dumps(
-        body
-        or {"target": "create_work_order", "mode": "timeout", "duration_s": 15}
-    ).encode()
-    req = urllib.request.Request(
-        os.environ.get("FACTORY_API_URL", "http://127.0.0.1:8100") + "/admin/chaos",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=3) as r:
-            return json.loads(r.read().decode() or "{}")
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    from factory_api.main import CHAOS
+
+    payload = body or {"target": "create_work_order", "mode": "timeout", "duration_s": 15}
+    target = str(payload.get("target") or "create_work_order")
+    mode = str(payload.get("mode") or "timeout")
+    duration_s = float(payload.get("duration_s") or 15)
+    delay_s = float(payload.get("delay_s") or (8 if mode == "timeout" else 5))
+    CHAOS[target] = {"mode": mode, "until": _time.time() + duration_s, "delay_s": delay_s}
+    return {"ok": True, "chaos": CHAOS, "in_process": True}
 
 
 @app.post("/demo/escalate")

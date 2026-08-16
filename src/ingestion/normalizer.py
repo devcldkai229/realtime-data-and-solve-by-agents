@@ -139,7 +139,10 @@ def _process_one(
 def _persist_hot(hot_store: HotStore, rec: Any, derive_engine: DeriveEngine | None) -> None:
     metrics = {k: float(v) for k, v in rec.signals.items()}
     meta = rec.meta if isinstance(rec.meta, dict) else {}
-    freshness = meta.get("freshness")
+    freshness = dict(meta.get("freshness") or {})
+    flags = list(getattr(getattr(rec, "quality", None), "flags", None) or [])
+    freshness["flags"] = flags
+    freshness["quality_ratio"] = round(max(0.0, 1.0 - 0.12 * len(flags)), 2)
     src_topic = meta.get("src_topic") or ""
     hot_store.set_state(rec.entity_id, metrics, rec.event_time, freshness, src_topic=src_topic)
     for name, val in metrics.items():

@@ -86,12 +86,12 @@ export default function LineDiagram({
               {age != null ? ` · ${Number(age).toFixed(1)}s` : ""}
             </title>
             <rect
-              width={140}
-              height={56}
+              width={selected === n.id ? 168 : 140}
+              height={selected === n.id ? 64 : 56}
               rx={10}
               fill={staleNode ? "url(#cr-hatch)" : "#fff"}
               stroke={selected === n.id ? "#2563a8" : sevColor(sev)}
-              strokeWidth={selected === n.id ? 2.5 : 1.5}
+              strokeWidth={selected === n.id ? 3 : 1.5}
             />
             <circle cx={16} cy={16} r={10} fill={sevColor(sev)} />
             <text x={16} y={20} textAnchor="middle" fill="#fff" fontSize={10} fontFamily="JetBrains Mono, monospace">

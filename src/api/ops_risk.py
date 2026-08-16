@@ -31,13 +31,24 @@ def ops_risk(devices: dict[str, Any], derived: dict[str, dict[str, Any]] | None 
         contributors.append({"device": device, "reason": reason, "points": points})
 
     for code, block in (devices or {}).items():
-        fr = (block.get("freshness") or {}).get("level") or ""
-        if fr == "OFFLINE":
+        fr = block.get("freshness") or {}
+        level = fr.get("level") or ""
+        effective = fr.get("effective_level") or level
+        upstream_issues = fr.get("upstream_issues") or []
+        
+        if level == "OFFLINE":
             add(code, "OFFLINE — không dùng cho quyết định tự động", 22)
-        elif fr == "STALE":
+        elif level == "STALE":
             add(code, "STALE — dữ liệu cũ", 14)
-        elif fr == "AGING":
+        elif level == "AGING":
             add(code, "AGING", 4)
+        
+        # Cascade failures: upstream device is down
+        if upstream_issues:
+            if any("OFFLINE" in issue for issue in upstream_issues):
+                add(code, f"DEGRADED: upstream offline ({', '.join(upstream_issues)})", 18)
+            else:
+                add(code, f"DEGRADED: upstream stale ({', '.join(upstream_issues)})", 10)
 
         for name, m in (block.get("metrics") or {}).items():
             sev = (m or {}).get("severity")

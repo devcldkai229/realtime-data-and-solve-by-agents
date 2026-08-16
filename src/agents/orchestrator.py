@@ -31,8 +31,8 @@ class Orchestrator:
         token = CURRENT_REQUEST_ID.set(rid)
         try:
             out = await self.supervisor.run({"task": text})
-            rec["status"] = "DONE"
             rec["result"] = out
+            rec["status"] = "PENDING_APPROVAL" if (isinstance(out, dict) and out.get("needs_approval")) else "DONE"
         except BudgetExceeded as e:
             rec["status"] = "BUDGET_EXCEEDED"
             rec["error"] = str(e)

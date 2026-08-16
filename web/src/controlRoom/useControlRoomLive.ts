@@ -173,7 +173,7 @@ export function useControlRoomLive(selected: string) {
           }
           if (typ === "agent.request.done") {
             const result = (ev.result || {}) as Record<string, unknown>;
-            ar.status = "DONE";
+            ar.status = String(ev.status || (result.needs_approval ? "PENDING_APPROVAL" : "DONE"));
             ar.id = String(ev.id || ar.id || "");
             ar.conflicts = (result.conflicts as ActiveRequest["conflicts"]) || ar.conflicts;
             ar.actions = (result.actions as Record<string, unknown>[]) || actions;
@@ -182,7 +182,11 @@ export function useControlRoomLive(selected: string) {
             ar.needs_approval = Boolean(result.needs_approval || (result.final_plan as { needs_approval?: boolean } | undefined)?.needs_approval);
             const plan = result.task_plan as { target_devices?: string[] } | undefined;
             if (plan?.target_devices) ar.target_devices = plan.target_devices;
+            ar.pending_plan = (result.pending_plan as ActiveRequest["pending_plan"]) || ar.pending_plan;
             ar.trace = { turns, claims: (result.claims as unknown[]) || ar.trace?.claims || [] };
+            if (ar.status === "PENDING_APPROVAL") {
+              actions = (ar.actions || []) as Record<string, unknown>[];
+            }
             continue;
           }
         }

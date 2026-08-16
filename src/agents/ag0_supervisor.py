@@ -83,7 +83,7 @@ class Supervisor(BaseAgent):
             "intent": intent,
             "target_devices": found,
             "required_agents": agents,
-            "needs_approval": bool(conflictish or gasish),
+            "needs_approval": bool(conflictish or gasish or (inspect and not create)),
             "raw": text,
         }
 
@@ -127,51 +127,106 @@ class Supervisor(BaseAgent):
     async def handle(self, payload: dict[str, Any], ctx: AgentContext) -> dict[str, Any]:
         text = str(payload.get("task") or payload.get("text") or "")
         plan = self.parse_task(text)
+        replan = bool(payload.get("replan") or payload.get("reject_reason"))
+        preferred_window = str(payload.get("preferred_window") or "").strip()
+        reject_reason = str(payload.get("reject_reason") or payload.get("reason") or "").strip()
         try:
-            emit_event_soon(
-                "agent.turn",
-                {
-                    "agent": self.agent_id,
-                    "summary": f"{len(plan['required_agents'])} nhiệm vụ · thiết bị: {', '.join(plan['target_devices'] or [])}",
-                    "task_plan": plan,
-                    "duration_s": 0.0,
-                    "model": "deterministic",
-                },
-            )
+            if replan:
+                emit_event_soon(
+                    "agent.turn",
+                    {
+                        "agent": self.agent_id,
+                        "summary": (
+                            f"Quản lý ca từ chối phương án cũ. Hủy kế hoạch trước đó (chưa tạo phiếu). "
+                            f"Re-plan theo khung {preferred_window or '17:00–17:30 (sau ca)'}"
+                            + (f". Lý do: {reject_reason}" if reject_reason else "")
+                            + ". Đã giao lại cho Maintenance và Production."
+                        ),
+                        "task_plan": plan,
+                        "duration_s": 0.0,
+                        "model": "deterministic",
+                    },
+                )
+            else:
+                emit_event_soon(
+                    "agent.turn",
+                    {
+                        "agent": self.agent_id,
+                        "summary": f"Tiếp nhận yêu cầu. Đã giao việc cho IoT Observation Agent. {len(plan['required_agents'])} nhiệm vụ · thiết bị: {', '.join(plan['target_devices'] or [])}",
+                        "task_plan": plan,
+                        "duration_s": 0.0,
+                        "model": "deterministic",
+                    },
+                )
         except Exception:
             pass
         devices = plan["target_devices"]
         budget = self.budget
         results: list[dict[str, Any]] = []
+        obs_res: dict[str, Any] | None = None
+        reuse = payload.get("observer") if isinstance(payload.get("observer"), dict) else None
 
-        if "AG1_OBSERVER" in plan["required_agents"]:
+        if reuse and reuse.get("agent") == "AG1_OBSERVER":
+            obs_res = reuse
+            results.append(obs_res)
+        elif "AG1_OBSERVER" in plan["required_agents"]:
             obs = Observer(budget=budget)
-            results.append(await obs.run({"task": text, "devices": devices}))
+            obs_res = await obs.run({"task": text, "devices": devices})
+            results.append(obs_res)
 
         parallel: list[Any] = []
         names: list[str] = []
+        maint_payload = {
+            "task": text,
+            "devices": devices,
+            "target_devices": devices,
+            "observer": obs_res or {},
+            "intent": plan["intent"],
+        }
         if "AG2_MAINTENANCE" in plan["required_agents"]:
             names.append("AG2")
-            parallel.append(Maintenance(budget=budget).run({"task": text, "devices": devices, "target_devices": devices}))
+            parallel.append(Maintenance(budget=budget).run(maint_payload))
         if "AG3_SAFETY" in plan["required_agents"]:
             names.append("AG3")
             parallel.append(Safety(budget=budget).run({"task": text, "devices": devices, "target_devices": devices}))
         if "AG4_PRODUCTION" in plan["required_agents"]:
             names.append("AG4")
-            parallel.append(Production(budget=budget).run({"task": text, "devices": devices, "downtime_min": 15}))
+            parallel.append(
+                Production(budget=budget).run(
+                    {
+                        "task": text,
+                        "devices": devices,
+                        "downtime_min": 30,
+                        "intent": plan["intent"],
+                        "preferred_window": preferred_window,
+                    }
+                )
+            )
         if parallel:
             results.extend(await asyncio.gather(*parallel))
 
         conflicts = self._conflicts(results)
         self.budget.conflicts = len(conflicts)
         self.budget.check()
-        needs_approval = plan["needs_approval"] or bool(conflicts)
+        obs = next((r for r in results if r.get("agent") == "AG1_OBSERVER"), None) or obs_res or {}
+        high = str((obs or {}).get("recommended_priority") or "") == "HIGH" or bool((obs or {}).get("degradation"))
+        needs_approval = plan["needs_approval"] or bool(conflicts) or plan["intent"] == "INSPECTION"
 
         maint = next((r for r in results if r.get("agent") == "AG2_MAINTENANCE"), None)
         prod = next((r for r in results if r.get("agent") == "AG4_PRODUCTION"), None)
         shift_id = (prod or {}).get("shift_id") or ""
         device = (devices or ["MOTOR_01"])[0]
         draft = (maint or {}).get("work_order_draft") or {}
+        window = preferred_window or (prod or {}).get("proposed_window") or "14:00–14:30 (giao ca)"
+        pending_plan = {
+            "device": draft.get("device_code") or device,
+            "window": window,
+            "content": draft.get("description") or "; ".join((maint or {}).get("inspection_plan", {}).get("content") or []) or draft.get("title"),
+            "priority": draft.get("priority") or (obs or {}).get("recommended_priority") or "HIGH",
+            "reason": (obs or {}).get("summary") or "",
+            "replan": replan,
+            "reject_reason": reject_reason or None,
+        }
 
         actions: list[dict[str, Any]] = []
         ag5 = Action(budget=budget)
@@ -220,6 +275,56 @@ class Supervisor(BaseAgent):
                     "device": device,
                 }
             )
+        elif plan["intent"] == "INSPECTION":
+            g = check_all(
+                {
+                    "action_id": "CREATE_WORK_ORDER",
+                    "device_code": device,
+                    "devices": devices or [device],
+                    "confidence": 0.9,
+                }
+            )
+            act = await ag5.run(
+                {
+                    "kind": "REQUEST_APPROVAL",
+                    "action": "CREATE_WORK_ORDER",
+                    "rationale": pending_plan["reason"] or "Kế hoạch kiểm tra cần quản lý ca phê duyệt trước khi tạo phiếu.",
+                    "options": [
+                        {
+                            "name": "APPROVE_PLAN",
+                            "action": f"Tạo phiếu {pending_plan['device']} · {pending_plan['window']} · {pending_plan['content']}",
+                            "pros": ["Đúng dữ liệu MQTT", "Không dừng giữa ca"],
+                            "cons": ["Cần kỹ thuật viên đúng khung giờ"],
+                            "risk_level": pending_plan["priority"],
+                        }
+                    ],
+                    "task": text,
+                    "device": device,
+                }
+            )
+            actions.append(
+                {
+                    "type": "REQUEST_APPROVAL",
+                    "kind": "CREATE_WORK_ORDER",
+                    "status": act.get("status"),
+                    "approval": act.get("approval"),
+                    "guardrail": g.as_dict(),
+                    "note": "Chờ quản lý ca phê duyệt kế hoạch kiểm tra. Chưa tạo work order.",
+                    "expires_at": time.time() + 300,
+                    "incident_id": (act.get("approval") or {}).get("id"),
+                    "severity": pending_plan["priority"],
+                    "device": pending_plan["device"],
+                    "plan": pending_plan,
+                    "pending_work_order": {
+                        **draft,
+                        "device_code": pending_plan["device"],
+                        "shift_id": shift_id,
+                        "priority": pending_plan["priority"],
+                        "description": pending_plan.get("content") or draft.get("description"),
+                        "window": pending_plan.get("window"),
+                    },
+                }
+            )
         elif "AG5_ACTION" in plan["required_agents"] or any(_rec_action(r) == "CREATE_WORK_ORDER" for r in results):
             obs = next((r for r in results if r.get("agent") == "AG1_OBSERVER"), None)
             mqtt_ev = [
@@ -236,7 +341,11 @@ class Supervisor(BaseAgent):
                     "task_type": draft.get("task_type") or "INSPECTION",
                     "priority": draft.get("priority") or "HIGH",
                     "title": draft.get("title") or f"Kiểm tra {device}",
+                    "description": draft.get("description") or pending_plan.get("content") or "",
+                    "window": pending_plan.get("window") or "",
                     "checklist": draft.get("checklist") or [],
+                    "estimated_duration_min": draft.get("estimated_duration_min"),
+                    "required_parts": draft.get("required_parts") or [],
                     "evidence": mqtt_ev,
                     "shift_id": shift_id,
                     "requester": "AG0_SUPERVISOR",
@@ -250,6 +359,7 @@ class Supervisor(BaseAgent):
                     "note": wo.get("note"),
                     "id": wo.get("id"),
                     "wo": wo.get("wo"),
+                    "plan": pending_plan,
                     "verification": wo.get("verification"),
                     "guardrail": wo.get("guardrail"),
                     "next_action": wo.get("next_action"),
@@ -281,7 +391,7 @@ class Supervisor(BaseAgent):
                 "confidence": 1.0,
             }
         )
-        if g9.verdict != "ALLOW":
+        if g9.verdict != "ALLOW" and not any(a.get("type") == "REQUEST_APPROVAL" for a in actions):
             if not actions:
                 actions.append(
                     {
@@ -316,6 +426,16 @@ class Supervisor(BaseAgent):
             "claim_errors": claim_errors,
             "budget": self.budget.snapshot(),
             "needs_approval": needs_approval,
+            "pending_plan": pending_plan,
+            "summary": (
+                f"{'Đã lập lại kế hoạch' if replan else 'Đã tổng hợp kế hoạch'} {pending_plan.get('device')} · {pending_plan.get('window')}. "
+                f"{'Chờ quản lý ca phê duyệt. Action Agent chưa được phép tạo phiếu.' if needs_approval else 'Không cần phê duyệt.'}"
+            ),
+            "summary_vi": (
+                f"{'Đã lập lại kế hoạch' if replan else 'Đã tổng hợp kế hoạch'} {pending_plan.get('device')} · {pending_plan.get('window')}. "
+                f"{'Chờ quản lý ca phê duyệt. Action Agent chưa được phép tạo phiếu.' if needs_approval else 'Không cần phê duyệt.'}"
+            ),
+            "replan": replan,
         }
 
 

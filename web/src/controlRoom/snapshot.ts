@@ -26,6 +26,9 @@ export type DeviceSnap = {
   related_devices?: string[];
   last_seen?: number | null;
   expected_interval_s?: number;
+  quality_flags?: string[];
+  quality_ratio?: number | null;
+  data_status?: string;
 };
 
 export type CrossDevice = {
@@ -59,6 +62,13 @@ export type ActiveRequest = {
   agent_results?: { agent?: string }[];
   budget?: { turns?: number; tokens?: number; elapsed_ms?: number; conflicts?: number };
   needs_approval?: boolean;
+  pending_plan?: {
+    device?: string;
+    window?: string;
+    content?: string;
+    priority?: string;
+    reason?: string;
+  };
 };
 
 export type Snapshot = {

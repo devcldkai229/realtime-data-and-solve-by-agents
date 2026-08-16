@@ -52,7 +52,7 @@ class Action(BaseAgent):
         guard = g.as_dict()
         if g.verdict == "VETO":
             return await self._replan(device, key, guard, "guardrail VETO")
-        if g.verdict == "REQUIRE_HUMAN":
+        if g.verdict == "REQUIRE_HUMAN" and not payload.get("human_approved"):
             ap = await call(
                 "request_approval",
                 self.agent_id,
@@ -77,6 +77,10 @@ class Action(BaseAgent):
                 ],
             }
 
+        desc = str(payload.get("description") or payload.get("content") or "").strip()
+        window = str(payload.get("window") or "").strip()
+        if window and window not in desc:
+            desc = f"{desc}. Khung giờ: {window}" if desc else f"Khung giờ: {window}"
         args = {
             "device_code": device,
             "task_type": task_type,
@@ -84,10 +88,13 @@ class Action(BaseAgent):
             "status": payload.get("status") or "OPEN",
             "shift_id": shift_id or None,
             "title": payload.get("title") or f"Kiểm tra {device}",
+            "description": desc,
             "idempotency_key": key,
             "requested_by": requester,
             "checklist": payload.get("checklist") or [],
             "evidence": payload.get("evidence") or [],
+            "estimated_duration_min": payload.get("estimated_duration_min"),
+            "required_parts": payload.get("required_parts") or [],
         }
         created = await call("create_work_order", self.agent_id, args, timeout_s=5.0)
         if created.get("error") == "TOOL_TIMEOUT":
@@ -117,6 +124,22 @@ class Action(BaseAgent):
         remember(key, wid)
         expected = {f: args.get(f) for f in VERIFY_FIELDS}
         ver = verify_resource("work_order", wid, expected)
+        listed = await call("list_work_orders", self.agent_id, {"device_code": device, "idempotency_key": key})
+        listed_rows = listed.get("work_orders") or []
+        same_id = [w for w in listed_rows if str(w.get("id") or "") == wid]
+        extra_mismatch = []
+        if not same_id:
+            extra_mismatch.append({"field": "list_lookup", "expected": wid, "actual": "missing"})
+        else:
+            row = same_id[0]
+            if str(row.get("device_code") or "") != device:
+                extra_mismatch.append({"field": "device_code", "expected": device, "actual": row.get("device_code")})
+            if str(row.get("status") or "") != str(args.get("status") or "OPEN"):
+                extra_mismatch.append({"field": "status", "expected": args.get("status") or "OPEN", "actual": row.get("status")})
+        if extra_mismatch and ver.status == "VERIFIED":
+            ver.status = "MISMATCH"
+            ver.mismatches = list(ver.mismatches) + extra_mismatch
+        title = str(created.get("title") or args.get("title") or "")
         return {
             "status": "CREATED",
             "wo": created,
@@ -124,7 +147,10 @@ class Action(BaseAgent):
             "idempotency_key": key,
             "guardrail": guard,
             "verification": ver.as_dict(),
-            "note": "Tạo work order thành công",
+            "list_count": len(listed_rows),
+            "note": "Tạo work order thành công; đã đọc ngược danh sách phiếu để xác thực.",
+            "summary": f"Đã tạo phiếu {wid} cho {device}. Xác thực {ver.status}. OPEN={args.get('status') or 'OPEN'}. {title}",
+            "summary_vi": f"Đã tạo phiếu {wid} cho {device}. Xác thực {ver.status}. OPEN={args.get('status') or 'OPEN'}. {title}",
             "claims": [
                 {
                     "statement": f"Work order {wid} cho {device}",

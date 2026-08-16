@@ -29,11 +29,13 @@ export default function DeviceTabs({
               border: `1px solid ${on ? "var(--primary)" : "var(--border)"}`,
               background: on ? "#eef4fb" : "#fff",
               borderRadius: 8,
-              padding: "4px 8px",
+              padding: on ? "8px 12px" : "3px 7px",
               cursor: "pointer",
-              fontSize: 11,
-              boxShadow: hl ? "0 0 0 1px var(--primary)" : undefined,
-              opacity: targets.length && !hl ? 0.55 : 1,
+              fontSize: on ? 12 : 10,
+              fontWeight: on ? 700 : 500,
+              transform: on ? "scale(1.04)" : "scale(0.92)",
+              boxShadow: hl || on ? "0 0 0 1px var(--primary)" : undefined,
+              opacity: on ? 1 : 0.55,
             }}
           >
             <span

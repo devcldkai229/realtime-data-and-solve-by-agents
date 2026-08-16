@@ -18,6 +18,7 @@ import EvidenceModal from "../controlRoom/EvidenceModal";
 import FooterBar from "../controlRoom/FooterBar";
 import DemoControlBar from "../controlRoom/DemoControlBar";
 import { useControlRoomLive } from "../controlRoom/useControlRoomLive";
+import type { ActiveRequest } from "../controlRoom/snapshot";
 
 export default function ControlRoomPage() {
   const [selected, setSelected] = useState("MOTOR_01");
@@ -32,22 +33,28 @@ export default function ControlRoomPage() {
       .catch(() => undefined);
   }, []);
 
+  useEffect(() => {
+    const t = snap?.active_request?.target_devices?.[0];
+    if (t) setSelected(t);
+  }, [snap?.active_request?.id, snap?.active_request?.target_devices?.[0]]);
+
   if (!snap) {
     return <div className="cr-root">Đang tải Control Room…</div>;
   }
 
   const ar = snap.active_request;
   const conflict = ar?.conflicts?.[0];
-  const options = (conflict?.options || []) as {
+  const options = (conflict?.options || (ar?.actions || []).find((a) => Array.isArray(a.options))?.options || []) as {
     name?: string;
     action?: string;
     pros?: string[];
     cons?: string[];
     risk_level?: string;
   }[];
+  const woCreated = (ar?.actions || []).some((a) => String(a.type || "").includes("WORK_ORDER") && a.id);
   const approvalAction = (ar?.actions || []).find((a) => a.approval || String(a.type || "").includes("APPROVAL"));
-  const g = (approvalAction?.guardrail || {}) as { verdict?: string };
-  const needHuman = Boolean(ar?.needs_approval || g.verdict === "REQUIRE_HUMAN" || options.length);
+  const plan = (ar?.pending_plan || (approvalAction?.plan as ActiveRequest["pending_plan"])) as ActiveRequest["pending_plan"];
+  const needHuman = ar?.status === "PENDING_APPROVAL" || Boolean(ar?.needs_approval && !woCreated && ar?.status !== "DONE");
   const expiresAt = Number(approvalAction?.expires_at || 0) || undefined;
 
   const submitText = async (t: string) => {
@@ -59,7 +66,22 @@ export default function ControlRoomPage() {
     setEvidence(await getJson(`/evidence/${encodeURIComponent(ref)}`));
   };
 
-  const decide = async (decision: "APPROVED" | "REJECTED" | "DEFERRED") => {
+  const decide = async (
+    decision: "APPROVED" | "REJECTED" | "DEFERRED",
+    option?: { name?: string },
+    extra?: { reason?: string; window?: string },
+  ) => {
+    const rid = ar?.id;
+    if (rid) {
+      await postJson(`/requests/${encodeURIComponent(rid)}/decide`, {
+        decision,
+        by: "shift_manager",
+        option: option?.name,
+        reason: extra?.reason,
+        window: extra?.window,
+      });
+      return;
+    }
     const ap = approvalAction?.approval as { id?: string } | undefined;
     const aid = ap?.id;
     if (!aid) return;
@@ -83,7 +105,7 @@ export default function ControlRoomPage() {
           <LineDiagram snap={snap} selected={selected} onSelect={setSelected} />
           <DeviceTabs snap={snap} selected={selected} onSelect={setSelected} />
           <div style={{ fontWeight: 600, fontSize: 13, padding: "0 12px 6px" }}>⑵ Chi tiết thiết bị</div>
-          <DeviceDetail snap={snap} selected={selected} />
+          <DeviceDetail snap={snap} selected={selected} series={series} />
           <CrossDeviceCard items={snap.cross_device} />
         </div>
         <div style={{ display: "grid", gridTemplateRows: "1.4fr 1.3fr 1.1fr 1fr", gap: 8, minHeight: 0 }}>
@@ -99,16 +121,18 @@ export default function ControlRoomPage() {
             onRef={openRef}
           />
           <ApprovalPanel
-            visible={needHuman && options.length > 0}
+            visible={needHuman}
             options={options}
-            issue={conflict?.issue}
+            issue={conflict?.issue || String(approvalAction?.note || "")}
             incidentId={String(approvalAction?.incident_id || (approvalAction?.approval as { id?: string } | undefined)?.id || "")}
-            device={String(approvalAction?.device || ar?.target_devices?.[0] || "")}
-            severity={String(approvalAction?.severity || "CRITICAL")}
+            device={String(plan?.device || approvalAction?.device || ar?.target_devices?.[0] || "")}
+            severity={String(plan?.priority || approvalAction?.severity || "HIGH")}
             expiresAt={expiresAt}
+            plan={plan}
+            waiting={needHuman && !woCreated}
             onDecide={decide}
           />
-          <WorkOrderPanel actions={ar?.actions || []} onRef={openRef} />
+          <WorkOrderPanel actions={ar?.actions || []} plan={plan} onRef={openRef} />
         </div>
       </div>
       <FooterBar snap={snap} />

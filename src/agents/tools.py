@@ -43,7 +43,10 @@ class Tool:
 
     async def execute(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
         payload = args or {}
-        result = self.handler(**payload)
+        if inspect.iscoroutinefunction(self.handler):
+            result = await self.handler(**payload)
+        else:
+            result = await asyncio.to_thread(self.handler, **payload)
         if inspect.isawaitable(result):
             result = await result
         if isinstance(result, dict) and "ref" not in result and self.is_read_only:
@@ -165,8 +168,14 @@ def get_device_state(device_code: str) -> dict[str, Any]:
     return {
         "device_code": device_code,
         "metrics": st.get("metrics") or {},
-        "freshness": {"age_s": fr.get("age_s"), "level": fr.get("level") or "OFFLINE"},
+        "freshness": {
+            "age_s": fr.get("age_s"),
+            "level": fr.get("level") or "OFFLINE",
+            "flags": fr.get("flags") or [],
+            "quality_ratio": fr.get("quality_ratio"),
+        },
         "quality_flags": fr.get("flags") or st.get("quality_flags") or [],
+        "quality_ratio": fr.get("quality_ratio"),
         "ts": ts,
         "ref": f"{device_code}:state:{int(ts)}",
     }

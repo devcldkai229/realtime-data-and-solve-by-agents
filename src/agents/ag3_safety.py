@@ -154,6 +154,15 @@ class Safety(BaseAgent):
         if rec_action in ("VENTILATE_AREA", "VENTILATE_OR_STOP", "STOP_PRODUCTION_LINE"):
             precautions.extend(["Thông gió khu vực lò", "Cấm lửa", "PPE khí"])
 
+        ai_note = ""
+        try:
+            llm_out = self.llm(
+                f"Đánh giá an toàn nhà máy. risks={risks} rec={rec_action} level={risk_level}. "
+                "Không bịa số, không chốt một ngưỡng ppm tuyệt đối. Trả lời ngắn tiếng Việt."
+            )
+            ai_note = str(llm_out.get("text") or "")[:800]
+        except Exception:
+            ai_note = ""
         return {
             "agent": self.agent_id,
             "risk_level": risk_level,
@@ -165,5 +174,6 @@ class Safety(BaseAgent):
                 "rationale": "Đánh giá khí theo gas_rate_of_rise, rung theo ISO 10816, tôn trọng freshness",
             },
             "summary": f"An toàn {risk_level}: {rec_action}",
+            "ai_note": ai_note,
             "claims": claims,
         }

@@ -29,6 +29,12 @@ class Maintenance(BaseAgent):
     async def handle(self, payload: dict[str, Any], ctx: AgentContext) -> dict[str, Any]:
         devices = list(payload.get("devices") or payload.get("target_devices") or ["MOTOR_01"])
         code = devices[0]
+        observer = payload.get("observer") or {}
+        obs_row = next((d for d in (observer.get("devices") or []) if d.get("device_code") == code), {}) or {}
+        metrics = obs_row.get("metrics") or {}
+        flags = obs_row.get("quality_flags") or []
+        temp_pct = obs_row.get("temp_trend_pct_5m")
+        priority = str(observer.get("recommended_priority") or "MEDIUM")
         hist = await call("get_maintenance_history", self.agent_id, {"device_code": code})
         manual = await call("search_manual", self.agent_id, {"q": f"kiem tra {code} vong bi"})
         parts = await call("get_spare_parts", self.agent_id, {"device_code": code})
@@ -43,14 +49,27 @@ class Maintenance(BaseAgent):
         for p in part_list[:3]:
             if isinstance(p, dict):
                 required.append(p.get("name") or p.get("sku") or p.get("id"))
-        duration = dur.get("estimated_duration_min")
+        duration = dur.get("estimated_duration_min") or 30
+        vib = metrics.get("vibration")
+        temp = metrics.get("temperature")
+        hot = (temp is not None and float(temp) >= 70) or (temp_pct is not None and float(temp_pct) >= 3)
+        shaky = (vib is not None and float(vib) >= 2.5) or "IMPOSSIBLE_RATE" in flags
+        if shaky or hot:
+            priority = "HIGH"
+        content = []
+        if shaky:
+            content.append("Bảo dưỡng vòng bi trục động cơ, kiểm tra độ đồng tâm khớp nối")
+        if hot:
+            content.append("Tra mỡ chịu nhiệt, kiểm tra nhiệt stator")
+        if not content:
+            content.append("Kiểm tra định kỳ ISO 10816 và đo dòng/nhiệt")
         checklist = [
             dict(ISO_VIB_EXPECTED),
             {
-                "step": "Đo dòng điện và nhiệt độ stator",
-                "text": "So sánh current/temperature với ngưỡng thiết bị",
-                "expected": "current < 22 A (warn), temperature < 80 °C",
-                "source": "devices.yaml / MOTOR_01",
+                "step": "Bảo dưỡng vòng bi / tra mỡ",
+                "text": "; ".join(content),
+                "expected": "Rung ≤ 2.8 mm/s; nhiệt không tăng tiếp sau tra mỡ",
+                "source": "IoT Observer + ISO 10816",
             },
             {
                 "step": "Đối chiếu lịch sử bảo trì",
@@ -69,12 +88,17 @@ class Maintenance(BaseAgent):
                 "evidence": {"type": "duration", "ref": dur.get("ref") or f"duration:{code}:INSPECTION"},
             },
             {
-                "statement": "Checklist bước rung theo ISO 10816",
-                "evidence": {"type": "manual", "ref": manual.get("ref") or "manual:ISO10816"},
+                "statement": "Nội dung kỹ thuật dựa trên dữ liệu IoT",
+                "evidence": {"type": "manual", "ref": (obs_row.get("ref") or manual.get("ref") or "manual:ISO10816")},
             },
         ]
+        summary = (
+            f"Ưu tiên {priority}. " + "; ".join(content)
+            + (f" (rung={vib}, nhiệt={temp})" if vib is not None or temp is not None else "")
+        )
         plan = {
             "checklist": checklist,
+            "content": content,
             "estimated_duration_min": duration,
             "required_parts": required,
             "required_skills": ["thợ điện", "đo rung"],
@@ -83,17 +107,29 @@ class Maintenance(BaseAgent):
         draft = {
             "device_code": code,
             "task_type": "INSPECTION",
-            "priority": "HIGH",
-            "title": f"Kiểm tra {code} trước ca",
+            "priority": priority,
+            "title": f"{'Khẩn cấp: ' if priority == 'HIGH' else ''}Kiểm tra {code} trước ca",
+            "description": "; ".join(content),
             "checklist": checklist,
             "estimated_duration_min": duration,
             "required_parts": required,
         }
+        ai_note = ""
+        try:
+            llm_out = self.llm(
+                f"Tóm tắt kế hoạch kiểm tra {code}. Nội dung={content}. Ưu tiên={priority}. "
+                "Không bịa số. Trả lời ngắn tiếng Việt."
+            )
+            ai_note = str(llm_out.get("text") or "")[:800]
+        except Exception:
+            ai_note = ""
         return {
             "agent": self.agent_id,
             "inspection_plan": plan,
             "work_order_draft": draft,
-            "summary": f"Checklist {len(checklist)} bước cho {code}",
+            "summary": summary,
+            "summary_vi": summary,
+            "ai_note": ai_note,
             "claims": claims,
             "recommendation": "CREATE_WORK_ORDER",
         }

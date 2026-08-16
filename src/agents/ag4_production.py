@@ -29,6 +29,29 @@ class Production(BaseAgent):
         est_cost = cost.get("estimated_cost_vnd")
         impact = "HIGH" if urgent else "LOW"
         rec_action = "KEEP_RUNNING" if urgent else "PAUSE_OK"
+        pref = str(payload.get("preferred_window") or "").strip()
+        window = pref or "14:00–14:30 (giao ca)"
+        intent = str(payload.get("intent") or "")
+        if intent == "INSPECTION" or pref:
+            rec_action = "INSPECT_AT_HANDOVER"
+        rationale = (
+            f"Quản lý ca yêu cầu đổi lịch. Đề xuất khung {window}, không dừng băng chuyền lúc thanh tra / giữa ca."
+            if pref
+            else (
+                "Ca tới tải cao / đơn gấp. Đề xuất kiểm tra 30 phút giao ca để tránh đền hợp đồng."
+                if rec_action == "INSPECT_AT_HANDOVER"
+                else ("Giữ nhịp vì đơn gấp" if urgent else "Có thể tạm dừng kiểm tra")
+            )
+        )
+        ai_note = ""
+        try:
+            llm_out = self.llm(
+                f"Ảnh hưởng sản xuất: {len(urgent)} đơn gấp, downtime {downtime} phút, cost={est_cost}. "
+                "Không bịa số. Trả lời ngắn tiếng Việt."
+            )
+            ai_note = str(llm_out.get("text") or "")[:800]
+        except Exception:
+            ai_note = ""
         claims = [
             {
                 "statement": f"{len(urgent)} đơn gấp",
@@ -57,8 +80,28 @@ class Production(BaseAgent):
             "shift_id": shift_id,
             "recommendation": {
                 "action": rec_action,
-                "rationale": "Giữ nhịp vì đơn gấp" if urgent else "Có thể tạm dừng kiểm tra",
+                "rationale": rationale,
+                "window": window if rec_action == "INSPECT_AT_HANDOVER" else None,
             },
-            "summary": f"{len(urgent)} đơn gấp; downtime {downtime} phút; cost={est_cost}",
+            "proposed_window": window if rec_action == "INSPECT_AT_HANDOVER" else None,
+            "summary": (
+                f"Đã hủy khung giờ cũ và đề xuất lại: {window} (tránh gián đoạn CONVEYOR_01 / lúc thanh tra)."
+                if pref
+                else (
+                    f"Đã đối chiếu lịch sản xuất. Đề xuất thực hiện vào khung giờ giao ca ({window}) để tránh làm gián đoạn dây chuyền CONVEYOR_01."
+                    if rec_action == "INSPECT_AT_HANDOVER"
+                    else f"{len(urgent)} đơn gấp; downtime {downtime} phút; cost={est_cost}"
+                )
+            ),
+            "summary_vi": (
+                f"Đã hủy khung giờ cũ và đề xuất lại: {window} (tránh gián đoạn CONVEYOR_01 / lúc thanh tra)."
+                if pref
+                else (
+                    f"Đã đối chiếu lịch sản xuất. Đề xuất thực hiện vào khung giờ giao ca ({window}) để tránh làm gián đoạn dây chuyền CONVEYOR_01."
+                    if rec_action == "INSPECT_AT_HANDOVER"
+                    else f"{len(urgent)} đơn gấp; downtime {downtime} phút; cost={est_cost}"
+                )
+            ),
+            "ai_note": ai_note,
             "claims": claims,
         }

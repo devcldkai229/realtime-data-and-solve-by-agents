@@ -41,7 +41,16 @@ class BaseAgent:
     tools_allowlist: frozenset[str] = frozenset()
     max_tool_rounds = 3
 
-    def __init__(self, provider_name: str = "heuristic", budget: Budget | None = None) -> None:
+    def __init__(self, provider_name: str | None = None, budget: Budget | None = None) -> None:
+        from common.config import settings
+
+        if not provider_name:
+            if self.agent_id == "AG3_SAFETY":
+                provider_name = settings.AG3_PROVIDER
+            elif self.agent_id == "AG2_MAINTENANCE":
+                provider_name = settings.AG2_PROVIDER
+            else:
+                provider_name = settings.LLM_PROVIDER
         self.provider_name = provider_name
         self.budget = budget or Budget()
         self.breaker = breaker_for(provider_name)

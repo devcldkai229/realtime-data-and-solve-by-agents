@@ -25,6 +25,18 @@ def _related(codes: list[str]) -> list[str]:
     return out or list(codes)
 
 
+def _pct_change(points: list[dict[str, Any]]) -> float | None:
+    vals = [float(p["value"]) for p in points if p.get("value") is not None]
+    if len(vals) < 4:
+        return None
+    mid = max(1, len(vals) // 2)
+    a = sum(vals[:mid]) / mid
+    b = sum(vals[mid:]) / (len(vals) - mid)
+    if a == 0:
+        return None
+    return round(100.0 * (b - a) / abs(a), 2)
+
+
 class Observer(BaseAgent):
     agent_id = "AG1_OBSERVER"
     tools_allowlist = frozenset(
@@ -49,6 +61,8 @@ class Observer(BaseAgent):
         stale: list[str] = []
         missing: list[str] = []
         _ = UNTRUSTED_WRAP.format(body=ctx.render())
+        recommended_priority = "MEDIUM"
+        degradation: list[str] = []
 
         for code in devices:
             st = await call("get_device_state", self.agent_id, {"device_code": code})
@@ -65,27 +79,29 @@ class Observer(BaseAgent):
             fr = st.get("freshness") or {"level": "OFFLINE", "age_s": None}
             level = str(fr.get("level") or "OFFLINE")
             metrics = st.get("metrics") or {}
-            row = {
+            flags = list(st.get("quality_flags") or fr.get("flags") or [])
+            qr = fr.get("quality_ratio")
+            if qr is None:
+                qr = round(max(0.0, 1.0 - 0.12 * len(flags)), 2)
+            row: dict[str, Any] = {
                 "device_code": code,
                 "freshness": {"age_s": fr.get("age_s"), "level": level},
                 "metrics": metrics,
                 "ref": st.get("ref"),
-                "quality_flags": st.get("quality_flags") or [],
+                "quality_flags": flags,
+                "quality_ratio": qr,
+                "data_status": "CLEAN" if not flags else "FLAGGED",
+                "ts": st.get("ts"),
             }
-            rows.append(row)
-            claims.append(
-                {
-                    "statement": f"{code} freshness={level} age_s={fr.get('age_s')}",
-                    "evidence": {"type": "device_state", "ref": st.get("ref") or f"{code}:state:0"},
-                }
-            )
             if level in ("STALE", "OFFLINE"):
                 stale.append(f"{code} {level}")
                 observations.append(f"{code}: dữ liệu {level} — KHÔNG dùng làm căn cứ chính")
+                rows.append(row)
                 continue
             if not metrics:
                 missing.append(code)
                 observations.append(f"{code}: không có dữ liệu metric")
+                rows.append(row)
                 continue
             for name, val in metrics.items():
                 claims.append(
@@ -100,13 +116,44 @@ class Observer(BaseAgent):
                     }
                 )
                 observations.append(f"{code}.{name}={val} (ref={code}:{name})")
+            if "IMPOSSIBLE_RATE" in flags:
+                degradation.append(f"{code} cờ IMPOSSIBLE_RATE")
+                recommended_priority = "HIGH"
+            vib = metrics.get("vibration")
+            temp = metrics.get("temperature")
+            if vib is not None and float(vib) >= 2.8:
+                degradation.append(f"{code}.vibration={vib} mm/s (ISO zone C+)")
+                recommended_priority = "HIGH"
+            if temp is not None:
+                hist = await call(
+                    "get_device_history",
+                    self.agent_id,
+                    {"device_code": code, "metric": "temperature", "window_s": 300.0},
+                )
+                pct = _pct_change(hist.get("points") or [])
+                row["temp_trend_pct_5m"] = pct
+                if pct is not None and pct >= 3.0:
+                    degradation.append(f"{code} nhiệt độ 5 phút tăng {pct}%")
+                    recommended_priority = "HIGH"
+                    claims.append(
+                        {
+                            "statement": f"{code} nhiệt độ 5 phút đổi {pct}%",
+                            "evidence": {"type": "device_state", "ref": hist.get("ref") or f"{code}:temperature:history"},
+                        }
+                    )
+            rows.append(row)
 
         quality_note = "Tất cả thiết bị FRESH/AGING." if not stale and not missing else ""
         if stale:
             quality_note += " STALE/OFFLINE: " + "; ".join(stale) + "."
         if missing:
             quality_note += " Thiếu dữ liệu: " + ", ".join(missing) + "."
-        if not any((r.get("metrics") or {}) for r in rows):
+        if degradation:
+            summary = (
+                f"Phát hiện xuống cấp: {'; '.join(degradation)}. "
+                f"Đề xuất ưu tiên {recommended_priority}."
+            )
+        elif not any((r.get("metrics") or {}) for r in rows):
             summary = "Không có dữ liệu thiết bị. Không nêu số đo."
         else:
             bits = [f"{r['device_code']}={r['freshness'].get('level')}" for r in rows]
@@ -119,6 +166,8 @@ class Observer(BaseAgent):
             "summary": summary,
             "notable_observations": observations,
             "data_quality_note": quality_note or "OK",
+            "degradation": degradation,
+            "recommended_priority": recommended_priority,
             "claims": claims,
-            "recommendation": "REPORT",
+            "recommendation": "ESCALATE_PRIORITY" if recommended_priority == "HIGH" else "REPORT",
         }
