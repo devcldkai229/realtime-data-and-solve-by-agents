@@ -161,9 +161,13 @@ def ops_snapshot() -> dict[str, Any]:
             try:
                 from agents.base import TRACES
 
-                turns = list(TRACES[-20:])
+                rid = str(latest.get("id") or "")
+                turns = [t for t in TRACES[-80:] if str(t.get("request_id") or "") == rid] or list(TRACES[-20:])
             except Exception:
                 turns = []
+        else:
+            rid = str(latest.get("id") or "")
+            turns = [t for t in turns if not t.get("request_id") or str(t.get("request_id")) == rid]
         active = {
             "id": latest.get("id"),
             "status": latest.get("status"),
@@ -401,6 +405,8 @@ async def decide_request(rid: str, body: dict[str, Any] | None = None) -> dict[s
             decide_approval(str(aid), decision, by=str(payload.get("by") or "shift_manager"))
         except Exception:
             pass
+    intent = str((result.get("task_plan") or {}).get("intent") or "")
+    is_conflict = bool(result.get("conflicts")) or intent == "SAFETY_VS_PRODUCTION"
     if decision != "APPROVED":
         from agents.ag0_supervisor import Supervisor
         from agents.base import TRACES
@@ -409,27 +415,70 @@ async def decide_request(rid: str, body: dict[str, Any] | None = None) -> dict[s
 
         reason = str(payload.get("reason") or payload.get("reject_reason") or "")
         window = str(payload.get("window") or payload.get("preferred_window") or "").strip()
-        if not window:
-            window = "17:00–17:30 (sau ca)"
         prev = rec.get("result") or {}
         obs = next((a for a in (prev.get("agent_results") or []) if a.get("agent") == "AG1_OBSERVER"), None)
         token = CURRENT_REQUEST_ID.set(rid)
         try:
-            out = await Supervisor(budget=Budget()).run(
-                {
-                    "task": rec.get("text") or "",
-                    "replan": True,
-                    "reject_reason": reason or f"Đổi lịch sang {window}",
-                    "preferred_window": window,
-                    "observer": obs,
-                }
-            )
+            run_payload: dict[str, Any] = {
+                "task": rec.get("text") or "",
+                "replan": True,
+                "reject_reason": reason or ("Từ chối phương án dừng" if is_conflict else f"Đổi lịch sang {window or '17:00–17:30 (sau ca)'}"),
+                "observer": obs,
+            }
+            if is_conflict:
+                run_payload["force_option"] = str(payload.get("option") or payload.get("force_option") or "A_VENTILATE")
+            else:
+                run_payload["preferred_window"] = window or "17:00–17:30 (sau ca)"
+            out = await Supervisor(budget=Budget(max_wall_ms=60_000, max_turns=20)).run(run_payload)
         finally:
             CURRENT_REQUEST_ID.reset(token)
         rec["result"] = out
         rec["status"] = "PENDING_APPROVAL" if out.get("needs_approval") else "DONE"
-        rec["traces"] = list(TRACES[-40:])
+        rec["traces"] = [t for t in TRACES[-80:] if str(t.get("request_id") or "") == rid] or list(TRACES[-40:])
         await ws_hub.emit_event("agent.request.done", {"id": rid, "status": rec["status"], "result": out})
+        return rec
+    if is_conflict:
+        option = str(payload.get("option") or "A_VENTILATE")
+        rpt = await Action().run(
+            {
+                "kind": "CREATE_REPORT",
+                "title": f"Quyết định vận hành GAS_01 · {option}",
+                "body": (
+                    f"Quản lý ca APPROVED phương án {option}. "
+                    f"Kế hoạch: {result.get('pending_plan')}. "
+                    f"Mâu thuẫn: {result.get('conflicts')}. "
+                    "Không tạo work order bảo trì; không tự dừng máy ngoài phương án đã chọn."
+                ),
+            }
+        )
+        report_action = {
+            "type": "CREATE_REPORT",
+            "kind": "CREATE_REPORT",
+            "status": rpt.get("status"),
+            "note": rpt.get("note") or rpt.get("summary"),
+            "id": rpt.get("id"),
+            "report": rpt.get("report"),
+            "verification": rpt.get("verification"),
+            "device": (result.get("pending_plan") or {}).get("device") or "GAS_01",
+            "option": option,
+        }
+        actions = [a for a in actions if a.get("type") not in ("CREATE_REPORT", "CREATE_WORK_ORDER")] + [report_action]
+        result["actions"] = actions
+        rec["result"] = result
+        rec["status"] = "DONE"
+        rec["needs_approval"] = False
+        result["needs_approval"] = False
+        await ws_hub.emit_event(
+            "agent.turn",
+            {
+                "agent": "AG5_ACTION",
+                "request_id": rid,
+                "summary": rpt.get("summary") or f"Đã ghi báo cáo quyết định {rpt.get('id')}. Xác thực {(rpt.get('verification') or {}).get('status')}.",
+                "duration_s": 0.0,
+                "model": "deterministic",
+            },
+        )
+        await ws_hub.emit_event("agent.request.done", {"id": rid, "status": "DONE", "result": result})
         return rec
     pending = (approval_act or {}).get("pending_work_order") or result.get("pending_plan") or {}
     plan = result.get("pending_plan") or (approval_act or {}).get("plan") or {}

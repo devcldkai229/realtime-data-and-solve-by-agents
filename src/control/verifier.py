@@ -123,11 +123,12 @@ def _parse_device_ref(ref: str) -> tuple[str, str, float] | None:
     device, metric = parts[0], parts[1]
     if metric in ("state", "freshness", "history"):
         return None
-    ts = float(parts[2]) if len(parts) > 2 else time.time()
-    try:
-        ts = float(ts)
-    except (TypeError, ValueError):
-        ts = time.time()
+    ts = time.time()
+    if len(parts) > 2:
+        try:
+            ts = float(parts[-1] if parts[2] in ("history", "state", "freshness") else parts[2])
+        except (TypeError, ValueError):
+            ts = time.time()
     return device, metric, ts
 
 

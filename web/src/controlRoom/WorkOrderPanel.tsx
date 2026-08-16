@@ -37,8 +37,10 @@ function WorkOrderCard({
   const [loading, setLoading] = useState(false);
   const typ = String(a.type || a.kind || "");
   const isInc = typ.includes("INCIDENT") || Boolean(a.incident);
+  const isReport = typ.includes("REPORT") || String(a.id || "").startsWith("RPT");
   const wo = {
     ...((a.wo as Record<string, unknown>) || {}),
+    ...((a.report as Record<string, unknown>) || {}),
     ...((a.plan as Record<string, unknown>) || {}),
     ...(plan || {}),
   };
@@ -46,7 +48,7 @@ function WorkOrderCard({
   const device = String(a.device || wo.device_code || wo.device || "");
   const pri = String(wo.priority || a.severity || (isInc ? "CRITICAL" : "HIGH"));
   const ver = a.verification as { status?: string; checked_fields?: number; mismatches?: { field?: string }[] } | undefined;
-  const title = String(wo.title || a.note || (isInc ? "Cần phê duyệt an toàn" : "Work order"));
+  const title = String(wo.title || a.note || (isReport ? "Báo cáo quyết định" : isInc ? "Cần phê duyệt an toàn" : "Work order"));
   const status = String(wo.status || a.status || "OPEN");
   const evidence = (wo.evidence as string[]) || [];
   const body = { ...wo, ...(fetched || {}) };
@@ -56,16 +58,18 @@ function WorkOrderCard({
   const parts = (body.required_parts as unknown[]) || [];
   const duration = body.estimated_duration_min;
   const isWo = id.startsWith("WO") || typ.includes("WORK_ORDER");
+  const canDetail = isWo || isReport;
 
   const toggle = async () => {
     const next = !open;
     setOpen(next);
     if (!next || fetched) return;
     if (checklist.length) return;
-    if (!isWo || id === "—") return;
+    if (!canDetail || id === "—") return;
     setLoading(true);
     try {
-      const ev = await getJson<{ payload?: Record<string, unknown> }>(`/evidence/${encodeURIComponent(`wo:${id}`)}`);
+      const ref = isReport ? `api:${id}` : `wo:${id}`;
+      const ev = await getJson<{ payload?: Record<string, unknown> }>(`/evidence/${encodeURIComponent(ref)}`);
       if (ev?.payload && typeof ev.payload === "object") setFetched(ev.payload);
     } catch {
       setFetched(null);
@@ -77,7 +81,7 @@ function WorkOrderCard({
   return (
     <div className="cr-panel" style={{ padding: 8, marginBottom: 8 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-        <strong>{isInc ? "An toàn" : "Bảo trì cơ khí"}</strong>
+        <strong>{isReport ? "Báo cáo quyết định" : isInc ? "An toàn" : "Bảo trì cơ khí"}</strong>
         <span
           className="cr-mono"
           style={{
@@ -111,7 +115,7 @@ function WorkOrderCard({
           verBadge(ver)
         )}
       </div>
-      {isWo ? (
+      {canDetail ? (
         <button
           type="button"
           onClick={() => void toggle()}
@@ -139,8 +143,13 @@ function WorkOrderCard({
             <strong>Thời gian:</strong> {windowLabel || "—"}
           </div>
           <div>
-            <strong>Nội dung cần làm:</strong> {content || "—"}
+            <strong>Nội dung cần làm:</strong> {content || String(body.body || "—")}
           </div>
+          {isReport && a.option ? (
+            <div>
+              <strong>Phương án đã chọn:</strong> {String(a.option)}
+            </div>
+          ) : null}
           {duration != null ? (
             <div>
               <strong>Thời lượng ước tính:</strong> {String(duration)} phút

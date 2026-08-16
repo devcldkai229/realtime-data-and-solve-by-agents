@@ -65,6 +65,13 @@ async def _send(c: Client, obj: dict[str, Any]) -> None:
 
 def emit_event_soon(kind: str, payload: dict[str, Any]) -> None:
     try:
+        from agents.ctx import CURRENT_REQUEST_ID
+
+        if payload.get("request_id") is None:
+            payload = {**payload, "request_id": CURRENT_REQUEST_ID.get()}
+    except Exception:
+        pass
+    try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return

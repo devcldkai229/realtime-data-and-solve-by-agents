@@ -298,7 +298,11 @@ class Action(BaseAgent):
             return {
                 "status": "CREATED",
                 "report": rpt,
+                "id": rid,
                 "verification": ver.as_dict() if ver else {"status": "NOT_FOUND", "checked_fields": 0, "mismatches": []},
+                "summary": f"Đã tạo báo cáo quyết định {rid}. Xác thực {(ver.as_dict() if ver else {}).get('status')}.",
+                "summary_vi": f"Đã tạo báo cáo quyết định {rid}. Xác thực {(ver.as_dict() if ver else {}).get('status')}.",
+                "note": "Báo cáo quyết định vận hành đã được ghi và đọc lại để xác thực.",
                 "claims": [{"statement": "Báo cáo quyết định", "evidence": {"ref": rpt.get("ref")}}],
             }
         out = await self.create_work_order_safe(payload)

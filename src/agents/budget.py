@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-BUDGET = {"max_turns": 12, "max_tokens": 30_000, "max_wall_ms": 25_000, "max_conflicts": 2}
+BUDGET = {"max_turns": 12, "max_tokens": 30_000, "max_wall_ms": 90_000, "max_conflicts": 2}
 
 
 class BudgetExceeded(Exception):
@@ -18,7 +18,7 @@ class BudgetExceeded(Exception):
 class Budget:
     max_turns: int = 12
     max_tokens: int = 30_000
-    max_wall_ms: int = 25_000
+    max_wall_ms: int = 90_000
     max_conflicts: int = 2
     turns: int = 0
     tokens: int = 0

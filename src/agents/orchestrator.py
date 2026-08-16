@@ -39,7 +39,7 @@ class Orchestrator:
             out = {"error": "BUDGET_EXCEEDED", "task_plan": {}, "conflicts": [], "agent_results": []}
         finally:
             CURRENT_REQUEST_ID.reset(token)
-        rec["traces"] = list(TRACES[-20:])
+        rec["traces"] = [t for t in TRACES[-80:] if str(t.get("request_id") or "") == rid] or list(TRACES[-20:])
         try:
             from api.ws_hub import emit_event
 

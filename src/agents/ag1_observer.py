@@ -141,6 +141,25 @@ class Observer(BaseAgent):
                             "evidence": {"type": "device_state", "ref": hist.get("ref") or f"{code}:temperature:history"},
                         }
                     )
+            if metrics.get("gas") is not None:
+                hist = await call(
+                    "get_device_history",
+                    self.agent_id,
+                    {"device_code": code, "metric": "gas", "window_s": 300.0},
+                )
+                pct = _pct_change(hist.get("points") or [])
+                row["gas_trend_pct_5m"] = pct
+                derived = await call("get_derived_metrics", self.agent_id, {"device_code": code})
+                rate = (derived.get("derived") or {}).get("gas_rate_of_rise")
+                if isinstance(rate, dict):
+                    rate = rate.get("value")
+                row["gas_rate_of_rise"] = rate
+                claims.append(
+                    {
+                        "statement": f"{code}.gas={metrics.get('gas')} ppm, xu hướng 5 phút={pct}%, rate_of_rise={rate}",
+                        "evidence": {"type": "device_state", "ref": f"{code}:gas:{int(st.get('ts') or 0)}", "value": metrics.get("gas"), "ts": st.get("ts")},
+                    }
+                )
             rows.append(row)
 
         quality_note = "Tất cả thiết bị FRESH/AGING." if not stale and not missing else ""
@@ -148,7 +167,20 @@ class Observer(BaseAgent):
             quality_note += " STALE/OFFLINE: " + "; ".join(stale) + "."
         if missing:
             quality_note += " Thiếu dữ liệu: " + ", ".join(missing) + "."
-        if degradation:
+        gas_row = next((r for r in rows if r.get("device_code") == "GAS_01" and (r.get("metrics") or {}).get("gas") is not None), None)
+        if gas_row:
+            g = (gas_row.get("metrics") or {}).get("gas")
+            lv = (gas_row.get("freshness") or {}).get("level")
+            pct = gas_row.get("gas_trend_pct_5m")
+            rate = gas_row.get("gas_rate_of_rise")
+            rel = [f"{r['device_code']}={(r.get('freshness') or {}).get('level')}" for r in rows if r.get("device_code") != "GAS_01"]
+            trend = f"xu hướng 5 phút {pct}%" if pct is not None else "chưa đủ điểm history 5 phút"
+            rate_s = f", tốc độ tăng {rate} ppm/min" if rate is not None else ""
+            summary = (
+                f"GAS_01 gas={g} ppm ({lv}), {trend}{rate_s}. "
+                f"Không chốt một ngưỡng ppm tuyệt đối. Thiết bị liên quan: {'; '.join(rel) or '—'}"
+            )
+        elif degradation:
             summary = (
                 f"Phát hiện xuống cấp: {'; '.join(degradation)}. "
                 f"Đề xuất ưu tiên {recommended_priority}."

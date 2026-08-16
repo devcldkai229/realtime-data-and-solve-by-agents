@@ -118,7 +118,7 @@ class BaseAgent:
         return result
 
     def write_trace(self, rec: dict[str, Any]) -> None:
-        rec = {**rec, "agent": self.agent_id, "ts": time.time()}
+        rec = {**rec, "agent": self.agent_id, "ts": time.time(), "request_id": CURRENT_REQUEST_ID.get()}
         TRACES.append(rec)
         if len(TRACES) > 5000:
             del TRACES[:1000]

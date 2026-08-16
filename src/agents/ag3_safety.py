@@ -36,6 +36,9 @@ class Safety(BaseAgent):
         risk_level = "LOW"
         rec_action = "MONITOR"
         urgency = "LOW"
+        gas_ppm = None
+        gas_rate = None
+        gas_fresh = None
 
         for code in devices:
             fr = await call("get_data_freshness", self.agent_id, {"device_code": code})
@@ -64,6 +67,9 @@ class Safety(BaseAgent):
             if code == "GAS_01":
                 rate = _derived_value(derived, "gas_rate_of_rise")
                 gas = (st.get("metrics") or {}).get("gas")
+                gas_ppm = gas
+                gas_rate = rate
+                gas_fresh = level
                 dref = derived.get("ref") or "derived:GAS_01"
                 ts = int(st.get("ts") or 0)
                 rate_ref = f"GAS_01:gas_rate_of_rise:{ts}"
@@ -163,6 +169,12 @@ class Safety(BaseAgent):
             ai_note = str(llm_out.get("text") or "")[:800]
         except Exception:
             ai_note = ""
+        summary = (
+            f"An toàn {risk_level}, khuyến nghị {rec_action}. "
+            f"GAS_01 freshness={gas_fresh}, ppm hiện tại={gas_ppm} (ngữ cảnh, không phải ngưỡng quyết định). "
+            f"Dùng tốc độ tăng khí gas_rate_of_rise={gas_rate} ppm/min. "
+            f"Không tự dừng máy — cần quản lý ca chọn thông gió hoặc dừng khu vực."
+        )
         return {
             "agent": self.agent_id,
             "risk_level": risk_level,
@@ -171,9 +183,12 @@ class Safety(BaseAgent):
             "recommendation": {
                 "action": rec_action,
                 "urgency": urgency,
-                "rationale": "Đánh giá khí theo gas_rate_of_rise, rung theo ISO 10816, tôn trọng freshness",
+                "rationale": "Đánh giá khí theo gas_rate_of_rise, không chốt một mốc ppm tuyệt đối; tôn trọng freshness",
             },
-            "summary": f"An toàn {risk_level}: {rec_action}",
+            "summary": summary,
+            "summary_vi": summary,
             "ai_note": ai_note,
             "claims": claims,
+            "gas_ppm": gas_ppm,
+            "gas_rate_of_rise": gas_rate,
         }

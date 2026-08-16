@@ -86,7 +86,11 @@ export default function ApprovalPanel({
     <div className="cr-panel" style={{ padding: 12, height: "100%", overflow: "auto", background: "#fff8ec" }}>
       <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 8 }}>Phê duyệt hành động</div>
       {waiting ? (
-        <div style={{ fontSize: 12, color: "var(--warn)", marginBottom: 8 }}>Hệ thống đang chờ quản lý ca. Chưa tạo work order.</div>
+        <div style={{ fontSize: 12, color: "var(--warn)", marginBottom: 8 }}>
+          {showOptions
+            ? "Hệ thống đóng băng. Chọn phương án A/B/C rồi phê duyệt. Chưa thực thi dừng máy / tạo phiếu."
+            : "Hệ thống đang chờ quản lý ca. Chưa tạo work order."}
+        </div>
       ) : null}
       <div style={{ fontSize: 13, lineHeight: 1.55, marginBottom: 10 }}>
         <div>
@@ -103,6 +107,7 @@ export default function ApprovalPanel({
           {plan?.reason ? ` — ${plan.reason}` : ""}
         </div>
       </div>
+      {!showOptions ? (
       <div style={{ display: "grid", gap: 6, marginBottom: 10 }}>
         <label style={{ fontSize: 12 }}>
           Khung giờ mới (re-plan)
@@ -122,6 +127,11 @@ export default function ApprovalPanel({
           />
         </label>
       </div>
+      ) : (
+        <p className="cr-muted" style={{ fontSize: 12, marginBottom: 8 }}>
+          Chọn một phương án. Từ chối sẽ lập lại chỉ với thông gió (PA A), không đổi lịch bảo trì 17:00.
+        </p>
+      )}
       {showOptions ? (
         <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(options.length, 3)}, 1fr)`, gap: 8, marginBottom: 8 }}>
           {options.map((o, i) => (
@@ -163,7 +173,15 @@ export default function ApprovalPanel({
         </button>
         <button
           type="button"
-          onClick={() => onDecide("REJECTED", undefined, { reason, window: replanWindow })}
+          onClick={() =>
+            onDecide(
+              "REJECTED",
+              showOptions ? options[0] : undefined,
+              showOptions
+                ? { reason: "Từ chối dừng line; chỉ xét thông gió (PA A)" }
+                : { reason, window: replanWindow },
+            )
+          }
           style={{
             background: "var(--crit)",
             color: "#fff",

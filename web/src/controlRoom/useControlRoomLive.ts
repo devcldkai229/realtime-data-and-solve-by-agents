@@ -166,7 +166,10 @@ export function useControlRoomLive(selected: string) {
             continue;
           }
           if (typ === "agent.turn" || typ === "agent.tool" || typ === "guardrail") {
-            turns.push({ ...ev, type: typ });
+            const evRid = String(ev.request_id || "");
+            if (!evRid || !ar.id || evRid === ar.id) {
+              turns.push({ ...ev, type: typ });
+            }
           }
           if (typ === "approval" || typ === "work_order") {
             actions.push(((ev.action as Record<string, unknown>) || ev) as Record<string, unknown>);

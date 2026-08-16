@@ -19,6 +19,7 @@ export type TraceTurn = {
   id?: string;
   ref?: string;
   ts?: number;
+  request_id?: string;
 };
 
 const META: Record<string, { color: string; label: string; icon: string }> = {
@@ -77,7 +78,8 @@ export default function AgentTracePanel({
   startedAt?: number;
   onRef: (ref: string) => void;
 }) {
-  const rows = groupTurns(turns || []);
+  const scoped = (turns || []).filter((t) => !requestId || !t.request_id || t.request_id === requestId);
+  const rows = groupTurns(scoped);
   const agents = new Set(rows.map((r) => r.agent).filter(Boolean));
   const elapsed = budget?.elapsed_ms != null ? budget.elapsed_ms / 1000 : startedAt ? Date.now() / 1000 - startedAt : 0;
   const allClaims = claims.length ? claims : rows.flatMap((r) => r.claims || []);

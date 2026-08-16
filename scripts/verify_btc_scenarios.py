@@ -111,13 +111,30 @@ def scenario2() -> dict[str, Any]:
         "has_ag3": "AG3_SAFETY" in agents,
         "has_ag4": "AG4_PRODUCTION" in agents,
         "gas_freshness": bool((gas_row.get("freshness") or {}).get("level")),
-        "gas_metrics": bool((gas_row.get("metrics") or {}).get("gas") is not None or (gas_row.get("metrics") or {})),
+        "gas_metrics": (gas_row.get("metrics") or {}).get("gas") is not None,
+        "obs_mentions_gas": "GAS_01" in str(obs.get("summary") or ""),
+        "safety_uses_rate": "rate" in str(safety.get("summary") or "").lower() or safety.get("gas_rate_of_rise") is not None,
         "conflict_detected": len(conflicts) >= 1,
         "three_options": names >= {"A_VENTILATE", "B_STOP_AREA", "C_HUMAN"} or len(options) >= 3,
         "needs_approval": bool(res.get("needs_approval") or approval),
+        "no_inspect_window": "14:00" not in str((res.get("pending_plan") or {}).get("window") or ""),
         "safety_rec": bool(safety.get("recommendation")),
         "prod_rec": bool(prod.get("recommendation")),
+        "no_wo_on_conflict": not any(a.get("id") for a in actions if "WORK_ORDER" in str(a.get("type") or "")),
     }
+    if out.get("id") and checks["needs_approval"]:
+        r = requests.post(
+            f"{API}/requests/{out['id']}/decide",
+            json={"decision": "APPROVED", "by": "shift_manager", "option": "A_VENTILATE"},
+            timeout=30,
+        )
+        rec = r.json()
+        actions2 = ((rec.get("result") or {}).get("actions") or [])
+        report = next((a for a in actions2 if "REPORT" in str(a.get("type") or a.get("kind") or "")), None)
+        wo = next((a for a in actions2 if "WORK_ORDER" in str(a.get("type") or "") and a.get("id")), None)
+        checks["report_after_approve"] = bool(report and (report.get("id") or (report.get("report") or {}).get("id")))
+        checks["report_verified"] = ((report or {}).get("verification") or {}).get("status") in ("VERIFIED", "MISMATCH")
+        checks["no_wo_after_approve"] = not wo
     return {
         "name": "S2_CONFLICT",
         "text": text,

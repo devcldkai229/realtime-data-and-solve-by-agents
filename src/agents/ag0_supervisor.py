@@ -68,7 +68,7 @@ class Supervisor(BaseAgent):
             agents.extend(["AG3_SAFETY", "AG4_PRODUCTION"])
         if inspect and not gasish:
             agents.append("AG4_PRODUCTION")
-        if create or inspect:
+        if create or inspect or conflictish or gasish:
             agents.append("AG5_ACTION")
         agents = list(dict.fromkeys(agents))
         if create:
@@ -87,40 +87,50 @@ class Supervisor(BaseAgent):
             "raw": text,
         }
 
-    def _conflicts(self, results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _conflicts(self, results: list[dict[str, Any]], force_option: str = "", intent: str = "") -> list[dict[str, Any]]:
         by = {r.get("agent"): r for r in results}
         s, p = by.get("AG3_SAFETY"), by.get("AG4_PRODUCTION")
         if not s or not p:
             return []
-        if _rec_action(s) == _rec_action(p):
+        if _rec_action(s) == _rec_action(p) and intent != "SAFETY_VS_PRODUCTION":
             return []
+        cost = p.get("estimated_cost_vnd")
+        orders = p.get("affected_orders") or []
+        rate = s.get("gas_rate_of_rise")
+        ppm = s.get("gas_ppm")
+        options = [
+            {
+                "name": "A_VENTILATE",
+                "action": "Thông gió 15 phút, không dừng line",
+                "pros": ["Giảm khí theo rate-of-rise", "Ít ảnh hưởng đơn gấp"],
+                "cons": [f"Có thể không đủ nếu rò rỉ tiếp (ppm ngữ cảnh={ppm}, rate={rate})"],
+                "risk_level": "MEDIUM",
+            },
+            {
+                "name": "B_STOP_AREA",
+                "action": "Dừng khu vực lò 15 phút",
+                "pros": ["An toàn cao hơn"],
+                "cons": [f"Trễ đơn {orders[:3] or 'gấp'}; ước tính {cost} VND"],
+                "risk_level": "HIGH",
+            },
+            {
+                "name": "C_HUMAN",
+                "action": "Chuyển quản lý ca phê duyệt với 2 phương án trên",
+                "pros": ["Đúng HITL", "Trách nhiệm rõ"],
+                "cons": ["Mất thêm thời gian quyết định"],
+                "risk_level": "LOW",
+            },
+        ]
+        if force_option:
+            options = [o for o in options if o["name"] == force_option] or options[:1]
         return [
             {
                 "between": ["AG3_SAFETY", "AG4_PRODUCTION"],
-                "issue": "An toàn khuyến nghị giảm/dừng khu vực; sản xuất cần giữ nhịp vì đơn gấp.",
-                "options": [
-                    {
-                        "name": "A_VENTILATE",
-                        "action": "Thông gió 15 phút, không dừng line",
-                        "pros": ["Giảm khí", "Ít ảnh hưởng đơn hàng"],
-                        "cons": ["Có thể không đủ nếu rò rỉ"],
-                        "risk_level": "MEDIUM",
-                    },
-                    {
-                        "name": "B_STOP_AREA",
-                        "action": "Dừng khu vực lò 15 phút",
-                        "pros": ["An toàn cao"],
-                        "cons": ["Trễ đơn, phạt hợp đồng"],
-                        "risk_level": "HIGH",
-                    },
-                    {
-                        "name": "C_HUMAN",
-                        "action": "Chuyển quản lý ca phê duyệt với 2 phương án trên",
-                        "pros": ["Đúng HITL", "Trách nhiệm rõ"],
-                        "cons": ["Mất thêm thời gian quyết định"],
-                        "risk_level": "LOW",
-                    },
-                ],
+                "issue": (
+                    f"An toàn khuyến nghị giảm/dừng khu vực (rate_of_rise={rate}, không chốt 1 mốc ppm={ppm}); "
+                    f"sản xuất cần giữ nhịp vì đơn gấp, dừng 15 phút ≈ {cost} VND."
+                ),
+                "options": options,
             }
         ]
 
@@ -130,6 +140,7 @@ class Supervisor(BaseAgent):
         replan = bool(payload.get("replan") or payload.get("reject_reason"))
         preferred_window = str(payload.get("preferred_window") or "").strip()
         reject_reason = str(payload.get("reject_reason") or payload.get("reason") or "").strip()
+        force_option = str(payload.get("force_option") or "").strip()
         try:
             if replan:
                 emit_event_soon(
@@ -137,10 +148,13 @@ class Supervisor(BaseAgent):
                     {
                         "agent": self.agent_id,
                         "summary": (
-                            f"Quản lý ca từ chối phương án cũ. Hủy kế hoạch trước đó (chưa tạo phiếu). "
-                            f"Re-plan theo khung {preferred_window or '17:00–17:30 (sau ca)'}"
-                            + (f". Lý do: {reject_reason}" if reject_reason else "")
-                            + ". Đã giao lại cho Maintenance và Production."
+                            f"Quản lý ca từ chối phương án cũ. Hủy hành động chưa thực thi. "
+                            + (
+                                f"Re-plan vận hành: chỉ giữ {force_option or 'A_VENTILATE'} (không ép lịch bảo trì 17:00)."
+                                if plan["intent"] == "SAFETY_VS_PRODUCTION"
+                                else f"Re-plan theo khung {preferred_window or '17:00–17:30 (sau ca)'}"
+                            )
+                            + (f" Lý do: {reject_reason}" if reject_reason else "")
                         ),
                         "task_plan": plan,
                         "duration_s": 0.0,
@@ -205,7 +219,7 @@ class Supervisor(BaseAgent):
         if parallel:
             results.extend(await asyncio.gather(*parallel))
 
-        conflicts = self._conflicts(results)
+        conflicts = self._conflicts(results, force_option=force_option, intent=str(plan.get("intent") or ""))
         self.budget.conflicts = len(conflicts)
         self.budget.check()
         obs = next((r for r in results if r.get("agent") == "AG1_OBSERVER"), None) or obs_res or {}
@@ -215,17 +229,35 @@ class Supervisor(BaseAgent):
         maint = next((r for r in results if r.get("agent") == "AG2_MAINTENANCE"), None)
         prod = next((r for r in results if r.get("agent") == "AG4_PRODUCTION"), None)
         shift_id = (prod or {}).get("shift_id") or ""
+        safety = next((r for r in results if r.get("agent") == "AG3_SAFETY"), None)
         device = (devices or ["MOTOR_01"])[0]
         draft = (maint or {}).get("work_order_draft") or {}
-        window = preferred_window or (prod or {}).get("proposed_window") or "14:00–14:30 (giao ca)"
+        if plan["intent"] == "INSPECTION":
+            window = preferred_window or (prod or {}).get("proposed_window") or "14:00–14:30 (giao ca)"
+            content = (
+                draft.get("description")
+                or "; ".join((maint or {}).get("inspection_plan", {}).get("content") or [])
+                or draft.get("title")
+            )
+            priority = draft.get("priority") or (obs or {}).get("recommended_priority") or "HIGH"
+        elif conflicts:
+            window = "Ngay khi quản lý ca duyệt (PA A: không dừng line / PA B: dừng 15 phút)"
+            content = (conflicts[0].get("issue") if conflicts else "") or "Mâu thuẫn an toàn vs sản xuất"
+            priority = (safety or {}).get("risk_level") or "HIGH"
+            device = "GAS_01" if "GAS_01" in (devices or []) else device
+        else:
+            window = (prod or {}).get("proposed_window") or "—"
+            content = (prod or {}).get("summary") or (obs or {}).get("summary") or ""
+            priority = (obs or {}).get("recommended_priority") or "MEDIUM"
         pending_plan = {
             "device": draft.get("device_code") or device,
             "window": window,
-            "content": draft.get("description") or "; ".join((maint or {}).get("inspection_plan", {}).get("content") or []) or draft.get("title"),
-            "priority": draft.get("priority") or (obs or {}).get("recommended_priority") or "HIGH",
+            "content": content,
+            "priority": priority,
             "reason": (obs or {}).get("summary") or "",
             "replan": replan,
             "reject_reason": reject_reason or None,
+            "kind": plan["intent"],
         }
 
         actions: list[dict[str, Any]] = []
@@ -271,8 +303,10 @@ class Supervisor(BaseAgent):
                     "note": act.get("note") or g.explanation,
                     "expires_at": time.time() + 300,
                     "incident_id": (act.get("approval") or {}).get("id"),
-                    "severity": "CRITICAL",
+                    "severity": pending_plan.get("priority") or "HIGH",
                     "device": device,
+                    "plan": pending_plan,
+                    "kind": "SAFETY_VS_PRODUCTION",
                 }
             )
         elif plan["intent"] == "INSPECTION":
