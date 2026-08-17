@@ -21,6 +21,8 @@ web/dist/
 
 .cursor/
 tmp/
+factory.db
+*.db
 *.log
 .DS_Store
 Thumbs.db
